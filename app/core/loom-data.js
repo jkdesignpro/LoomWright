@@ -252,6 +252,16 @@
     const r = Loom.resolved(doc, p), ids = r.pins.map((x) => x.id), t = p.type;
     const B = { links: [], switched: null, kind: 'other', states: null };
     const pr = r.props || {};
+    // a custom switch (key switch, multi-position switch): def.positions = [{ name, joins: [[pin, pin], ...] }, ...],
+    // the first position (or def.positionDefault) is where it rests
+    const pos = r.def && r.def.custom && Array.isArray(r.def.positions) ? r.def.positions.filter((x) => x && x.name != null) : null;
+    if (pos && pos.length >= 2) {
+      const ok = new Set(ids);
+      B.kind = 'switch'; B.states = pos.map((x) => String(x.name));
+      B.def = Math.max(0, Math.min(pos.length - 1, parseInt(r.def.positionDefault, 10) || 0));
+      B.switched = (s) => ((pos[s] || {}).joins || []).filter((j) => Array.isArray(j) && ok.has(String(j[0])) && ok.has(String(j[1]))).map((j) => [String(j[0]), String(j[1])]);
+      return B;
+    }
     if (r.def && r.def.inside) return B; // a custom part built from real parts: those parts carry the behaviour (insideParts)
     if (t === 'splice') return B;
     if (t === 'busbar') { B.links = ids.slice(1).map((id) => [ids[0], id]); B.kind = 'wiring'; return B; }

@@ -666,6 +666,14 @@
     const d = partDef(doc, part.type);
     if (!d) return { w: 40, h: 40, pins: [], shapes: [R2(0, 0, 40, 40, { dash: '4 3' }), T(20, 24, '?', { size: 14 })], def: null };
     let props = { ...defaultProps(d), ...(part.props || {}) };
+    // whole-number fields (ways, pins…) are kept in range here too, so a hand-edited or
+    // add-on file with "8" or 1e9 cannot draw the wrong pins or hang the app
+    (d.props || []).forEach((pr) => {
+      if (pr.type !== 'int') return;
+      let n = parseInt(props[pr.k], 10);
+      if (!Number.isFinite(n)) n = pr.d;
+      props[pr.k] = Math.max(pr.min != null ? pr.min : 0, Math.min(pr.max != null ? pr.max : 64, n));
+    });
     if (d.derive) props = { ...props, ...d.derive(props) };
     if (d.gen) { const g = d.gen(props); return { ...g, def: d, props }; }
     return { w: d.w, h: d.h, pins: d.pins, shapes: d.shapes, def: d, props };

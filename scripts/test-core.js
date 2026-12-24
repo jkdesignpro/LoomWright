@@ -413,6 +413,49 @@ assert.strictEqual(L.wireCode({ settings: { standard: 'sae' } }, { colour: 'brow
   assert.strictEqual(v.wires[0].from.pin, '1', 'renames apply once, in order');
 }
 
+// a custom switch with its own positions works in the live test and fault finding
+{
+  const q = L.newDoc('keysw'), v = L.view(q, 0);
+  L.updateCustomPart(q, { id: 'c_key', custom: true, cat: 'My components', name: 'Key', prefix: 'S', w: 60, h: 60,
+    pins: [{ id: '5', x: 0, y: 20 }, { id: '1', x: 60, y: 20 }, { id: '4', x: 60, y: 40 }], shapes: [{ t: 'rect', x: 10, y: 0, width: 40, h: 60 }],
+    positions: [{ name: 'Off', joins: [] }, { name: 'Run', joins: [['5', '1']] }, { name: 'Start', joins: [['5', '1'], ['5', '4']] }, { name: 'Bad', joins: [['5', 'nope']] }] });
+  const bat = L.addPart(v, 'battery'), f = L.addPart(v, 'fuse', { props: { rating: '10A' } }), key = L.addPart(v, 'c_key'), la = L.addPart(v, 'lamp'), lb = L.addPart(v, 'lamp'), g = L.addPart(v, 'ground_chassis');
+  [[bat, '+', f, '1'], [f, '2', key, '5'], [key, '1', la, '1'], [key, '4', lb, '1'], [la, '2', g, 'G'], [lb, '2', g, 'G'], [bat, '-', g, 'G']].forEach(([a, ap, b, bp]) => L.addWire(v, `${a.label}:${ap}`, `${b.label}:${bp}`, { gauge: '1.0', length: '1' }));
+  const st = L.partStates(v, key);
+  assert.deepStrictEqual(st.states, ['Off', 'Run', 'Start', 'Bad'], 'custom switch positions');
+  assert.strictEqual(L.simulate(q, {}).loads.size, 0, 'nothing runs with the key off');
+  const run = L.simulate(q, { [st.key]: 1 }), start = L.simulate(q, { [st.key]: 2 });
+  assert.ok(run.loads.has(la.id) && !run.loads.has(lb.id) && start.loads.has(lb.id), 'each position joins its own pins');
+  assert.strictEqual(L.simulate(q, { [st.key]: 3 }).loads.size, 0, 'joins to pins that are not there are ignored');
+  assert.ok(L.poweringState(q, lb.id)[st.key] === 2, 'fault finding finds the start position');
+}
+
+// whole-number fields are kept in range, whatever the file says
+{
+  const q = L.newDoc('ints'), v = L.view(q, 0);
+  const fb = L.addPart(v, 'fuse_box'), ic = L.addPart(v, 'ic');
+  fb.props.ways = 1e9; assert.strictEqual(L.resolved(v, fb).props.ways, 24, 'ways capped at the field maximum');
+  fb.props.ways = '3'; assert.strictEqual(L.resolved(v, fb).pins.length, 4, 'ways as text');
+  ic.props.pins = '8'; assert.strictEqual(L.resolved(v, ic).pins.length, 8, 'pins as text is a number, not "80"');
+  fb.props.ways = 'lots'; assert.strictEqual(L.resolved(v, fb).props.ways, 6, 'nonsense falls back to the default');
+}
+
+// finding a switch state stays quick on a big project: only switches that reach the load are tried
+{
+  const q = L.newDoc('big'), v = L.view(q, 0);
+  const bat = L.addPart(v, 'battery'), g = L.addPart(v, 'ground_chassis');
+  for (let i = 0; i < 40; i++) {
+    const s = L.addPart(v, 'switch_spst'), la = L.addPart(v, 'lamp');
+    L.addWire(v, `${bat.label}:+`, `${s.label}:1`); L.addWire(v, `${s.label}:2`, `${la.label}:1`); L.addWire(v, `${la.label}:2`, `${g.label}:G`);
+  }
+  const dead = L.addPart(v, 'lamp'); L.addWire(v, `${dead.label}:2`, `${g.label}:G`);
+  const t0 = Date.now();
+  assert.strictEqual(L.poweringState(q, dead.id), null, 'an unfed lamp has no powering state');
+  assert.ok(Date.now() - t0 < 1500, `unfed lamp search took ${Date.now() - t0} ms`);
+  const last = v.parts.filter((x) => x.type === 'lamp')[39];
+  assert.ok(L.poweringState(q, last.id), 'a switched lamp still finds its switch');
+}
+
 // a line drawn as a wire has a dark edge under its colour
 {
   const svg = L.shapeSVG({ t: 'line', x1: 0, y1: 0, x2: 10, y2: 0, wire: true, stroke: '#d3261c', w: 2.2 });

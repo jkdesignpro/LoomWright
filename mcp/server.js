@@ -547,6 +547,8 @@ server.registerTool('define_component', {
       parts: z.array(z.object({ id: z.string(), type: z.string().describe('A built-in type such as fuse, relay4, relay5, diode'), props: z.record(z.string()).optional().describe('May use the component\'s fields in braces, e.g. {"rating":"{f2}"}') })),
       links: z.array(z.tuple([z.string(), z.string()])).describe('Pairs joined inside: a component pin id, or SUBID.PIN for a pin of a part inside, e.g. ["BAT+","F2.1"], ["F2.2","R1.30"], ["R1.87","R1 OUT"]'),
     }).optional().describe('Real parts inside the component, such as the fuses and relays of a relay and fuse box, so trace, live test and fuse loads work through it'),
+    positions: z.array(z.object({ name: z.string(), joins: z.array(z.tuple([z.string(), z.string()])).default([]) })).optional()
+      .describe('For a switch (such as a key switch or multi-position switch): its positions in order, the first being where it rests, each with the pin pairs it joins, e.g. [{"name":"Off","joins":[]},{"name":"Ignition","joins":[["5","1"]]}]. Only from the user\'s documentation: never guess which terminals a position joins.'),
   },
 }, wrap(async (a) => {
   const { L: Ln, R, T } = L.shapes;
@@ -578,6 +580,12 @@ server.registerTool('define_component', {
       if (!pinIds.has(e) && !(sub && subs.has(sub))) throw new Error(`Inside link end "${e}" is neither a pin of the component nor SUBID.PIN of a part inside.`);
     });
     def.inside = a.inside;
+  }
+  if (a.positions && a.positions.length) {
+    if (a.positions.length < 2) throw new Error('A switch needs at least two positions.');
+    const pinIds = new Set(pins.map((p) => p.id));
+    a.positions.forEach((x) => x.joins.flat().forEach((e) => { if (!pinIds.has(e)) throw new Error(`Position "${x.name}": "${e}" is not a pin of the component.`); }));
+    def.positions = a.positions;
   }
   const prev = loadLibrary().parts.find((x) => x.id === id);
   def.rev = ((prev && prev.rev) || 0) + 1;

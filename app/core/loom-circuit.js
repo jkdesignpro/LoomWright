@@ -295,6 +295,57 @@
     const r = String(ref || '').trim().toLowerCase();
     return inv.find((it) => it.p.id === ref) || inv.find((it) => (it.p.label || '').toLowerCase() === r) || null;
   }
+  /* Keys of the switches, relays and power modules that can change whether a part runs:
+     those on a path from the part's pins to a supply or to earth (not through a supply or
+     earth), then the same again from the coil or control input of every relay or module
+     found, until nothing new turns up. */
+  function relevantParts(project, target) {
+    const { uf, inv } = Loom.buildNet(project, { switches: 'open', relays: 'open' });
+    const R = (it, pin) => uf.find(key(it.sheet, it.p.id, pin));
+    const earth = uf.find(EARTH), stops = new Set([earth]), adj = new Map();
+    const link = (a, b, it) => { if (a === b) return; [[a, b], [b, a]].forEach(([x, y]) => { if (!adj.has(x)) adj.set(x, []); adj.get(x).push({ to: y, it }); }); };
+    inv.forEach((it) => {
+      const b = it.b, P = (pin) => R(it, pin);
+      if (b.kind === 'source' && b.source) stops.add(P(b.source));
+      if (b.liveFeed) stops.add(P(b.liveFeed));
+      if (b.kind === 'switch') {
+        (b.states || ['', '']).forEach((_, i) => (b.switched ? b.switched(i) : []).forEach(([a, c]) => link(P(a), P(c), it)));
+        if (b.earthWhen) link(P('1'), earth, it);
+      }
+      if (b.kind === 'relay' && b.contacts) [...b.contacts(true), ...b.contacts(false)].forEach(([a, c]) => link(P(a), P(c), it));
+      if (b.kind === 'pdm') b.outputs.forEach((o) => link(P(b.input), P(o.pin), it));
+      if (b.kind === 'diode' || (b.kind === 'load' && b.anode)) link(P(b.anode), P(b.cathode), it);
+      if (b.kind === 'converter') link(P(b.input), P(b.output), it);
+    });
+    const tk = instKey(target), found = new Set(), expanded = new Set(), seen = new Set();
+    const walk = (starts) => {
+      const q = starts.filter((r) => !stops.has(r) && !seen.has(r));
+      q.forEach((r) => seen.add(r));
+      while (q.length) {
+        const x = q.shift();
+        (adj.get(x) || []).forEach(({ to, it }) => {
+          found.add(it);
+          if (stops.has(to) || seen.has(to)) return;
+          seen.add(to); q.push(to);
+        });
+      }
+    };
+    const pinsOf = (it) => Loom.resolved(it.v, it.p).pins.map((pn) => R(it, pn.id));
+    walk(inv.filter((it) => instKey(it) === tk).flatMap(pinsOf));
+    for (let guard = 0; guard < 50; guard++) {
+      const more = [...found].filter((it) => !expanded.has(it));
+      if (!more.length) break;
+      more.forEach((it) => {
+        expanded.add(it);
+        const b = it.b;
+        // a contact drawn apart from its coil: the coil's circuit matters too
+        if (b.follows) inv.forEach((o) => { if (o.b.kind === 'relay' && Loom.coilOn(new Set([partKey(o.p)]), b.follows)) found.add(o); });
+        if (b.kind === 'relay' || b.kind === 'pdm' || b.kind === 'converter') walk(pinsOf(it));
+      });
+    }
+    return new Set([...found].map((it) => partKey(it.p)));
+  }
+
   /* A switch state in which the load runs (on: true) or is off (on: false). Tries up to three
      changes from the drawn defaults; fuses are kept intact. */
   function poweringState(d, ref, opts = {}) {
@@ -312,7 +363,11 @@
     });
     const runs = (st) => { const s = Loom.simulate(project, st); return [...ids].some((id) => s.loads.has(id)); };
     if (runs(base) === want) return base;
-    const cands = [...parts.entries()].map(([k, it]) => ({ k, it, values: it.b.states.map((_, i) => i).filter((i) => i !== (base[k] != null ? base[k] : it.b.def || 0)) }));
+    // only switches that can reach this part's circuit are worth trying: on a big project the
+    // full search tried thousands of states for nothing (minutes for a build pack)
+    const near = relevantParts(project, target);
+    const cands = [...parts.entries()].filter(([k, it]) => near.has(k) || it.b.kind === 'source')
+      .map(([k, it]) => ({ k, it, values: it.b.states.map((_, i) => i).filter((i) => i !== (base[k] != null ? base[k] : it.b.def || 0)) }));
     let budget = opts.limit || 1500, found = null;
     const tryDepth = (depth, from, st) => {
       if (found || budget <= 0) return;
