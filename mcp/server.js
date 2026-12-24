@@ -547,7 +547,7 @@ server.registerTool('define_component', {
       parts: z.array(z.object({ id: z.string(), type: z.string().describe('A built-in type such as fuse, relay4, relay5, diode'), props: z.record(z.string()).optional().describe('May use the component\'s fields in braces, e.g. {"rating":"{f2}"}') })),
       links: z.array(z.tuple([z.string(), z.string()])).describe('Pairs joined inside: a component pin id, or SUBID.PIN for a pin of a part inside, e.g. ["BAT+","F2.1"], ["F2.2","R1.30"], ["R1.87","R1 OUT"]'),
     }).optional().describe('Real parts inside the component, such as the fuses and relays of a relay and fuse box, so trace, live test and fuse loads work through it'),
-    positions: z.array(z.object({ name: z.string(), joins: z.array(z.tuple([z.string(), z.string()])).default([]) })).optional()
+    positions: z.array(z.object({ name: z.string(), joins: z.array(z.tuple([z.string(), z.string()])).default([]), spring: z.boolean().optional().describe('true for a position that springs back when let go, such as Start on a key switch') })).optional()
       .describe('For a switch (such as a key switch or multi-position switch): its positions in order, the first being where it rests, each with the pin pairs it joins, e.g. [{"name":"Off","joins":[]},{"name":"Ignition","joins":[["5","1"]]}]. Only from the user\'s documentation: never guess which terminals a position joins.'),
   },
 }, wrap(async (a) => {
@@ -800,9 +800,9 @@ server.registerTool('test_circuit', {
     if (!target) { lines.push(`${ref}: no part with that reference.`); return; }
     if (inv.some((it) => it.p.label === target.p.label && r.loads.has(it.p.id))) { lines.push(`${ref}: running.`); return; }
     const w = L.whyNotRunning(project, target, state);
-    if (w.found && w.changes.length) lines.push(`${ref}: not running. It would run with ${w.changes.map((c) => `${c.ref}=${c.to}`).join(', ')}.`);
+    if (w.found && w.changes.length) lines.push(`${ref}: not running. It would run with ${w.changes.map((c) => `${c.ref}=${c.to}${c.back != null ? ' (a position that springs back when let go)' : ''}`).join(', ')}.`);
     else if (w.found) lines.push(`${ref}: not running although its switches are set for it: a timer relay in its circuit is holding it off.`);
-    else if (w.blind.length) lines.push(`${ref}: not running, and no switch setting runs it. It would run if ${w.blind.map((x) => x.ref).join(' or ')} passed power: ${w.blind[0].custom ? 'a custom component with no switch positions (define_component positions, from its documentation only)' : 'a control module, which is not simulated (give it Switch positions if it is really a switch)'}.`);
+    else if (w.blind.length) lines.push(`${ref}: not running, and no switch setting runs it. It would run if ${w.together ? 'all of ' : ''}${w.blind.map((x) => x.ref).join(w.together ? ' and ' : ' or ')} passed power. ${w.blind.some((x) => x.custom) ? 'A custom component with no switch positions is not simulated (define_component positions, from its documentation only). ' : ''}${w.blind.some((x) => !x.custom) ? 'A control module is not simulated (give it Switch positions if it is really a switch).' : ''}`.trim());
     else lines.push(`${ref}: not running, and no setting of up to three switches runs it. Check that it has a feed and an earth.`);
   });
   lines.push('', 'This checks connections only, not voltages or currents.');

@@ -42,8 +42,20 @@
   column stalk drawn as a module works in trace, the live test and fault finding.
 - **Tools › Load ratings** sets the rating of every load in one table, and can fill in typical LED
   figures for lamps to check. Loads with no rating field of their own gain a *Current draw* field.
+- **Mains parts in the live test.** Click a three-phase motor, a light or a socket to see the way its
+  supply reaches it, or what would make it run. A push button that "what would make it run" presses
+  springs back, so a motor starter holds itself in as the real one does.
+- "What would make it run" now sees a load that is live on one pin and waits for a signal on another
+  (a starter motor), a lamp that earths through the alternator's D+, and two parts in the way one
+  after the other (a column stalk fed from a key switch); of several parts that would each do, it
+  names the likeliest.
+- The live test says when a project has no supply at all, lists what is running as links to each
+  current path, and leaves out the volts and amps tables where it has none to show (mains projects).
+- Switch positions can be written as a run of pins (`5-1-3`) and with semicolons; a control module's
+  *Switch positions* field points out a pin that does not exist.
+- Ratings written as `400mA` or `1.2kW` are read as that, and resistor values as `R47`.
 - The Claude add-on's `test_circuit` can let time pass (`after_seconds`) and explain why a load is not
-  running (`explain`).
+  running (`explain`); `define_component` positions can be marked `spring`.
 - **File › Open recent** in the desktop app.
 - The desktop app also keeps its backup of open projects and unsaved changes as a file, and
   LoomWright says so if it cannot keep a backup at all.

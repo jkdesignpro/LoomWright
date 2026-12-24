@@ -258,13 +258,25 @@
     const ids = new Map(), names = new Map();
     (pins || []).forEach((p) => { const id = String(p && p.id != null ? p.id : p); ids.set(id, id); if (p && p.n) { const n = String(p.n).trim().toLowerCase(); if (n && !names.has(n)) names.set(n, id); } });
     const idOf = (s) => ids.get(s) || names.get(s.toLowerCase()) || null;
-    const pair = (s) => {
+    // one entry of a position: "5-1", "BAT to IGN", or a run such as "5-1-3", which joins all three. A dash may
+    // be part of a pin's own id, so the entry is cut at the dashes that leave a known pin on each side.
+    const chain = (str, depth) => {
+      if (idOf(str)) return [idOf(str)];
+      if (depth > 8) return null;
+      // the longest pin first, so that "IGN-1-2" is IGN-1 to 2 where there is a pin IGN-1
+      for (let i = str.lastIndexOf('-'); i > 0; i = str.lastIndexOf('-', i - 1)) {
+        const a = idOf(str.slice(0, i).trim()), rest = a && chain(str.slice(i + 1).trim(), depth + 1);
+        if (rest) return [a, ...rest];
+      }
+      return null;
+    };
+    const pairs = (s) => {
       s = s.trim().replace(/\s+to\s+|\s*[–—]\s*/gi, '-');
-      if (!s) return null;
-      const cuts = [];
-      for (let i = s.indexOf('-'); i > 0; i = s.indexOf('-', i + 1)) cuts.push([s.slice(0, i).trim(), s.slice(i + 1).trim()]);
-      const hit = cuts.find(([a, b]) => idOf(a) && idOf(b));
-      return hit ? [idOf(hit[0]), idOf(hit[1])] : cuts[0] || null;
+      const run = s ? chain(s, 0) : null;
+      if (run && run.length > 1) return run.slice(1).map((x, i) => [run[i], x]);
+      // a pin that is not there: keep what was written, so that it can be pointed out
+      const bits = s.split('-').map((x) => x.trim()).filter(Boolean).map((x) => idOf(x) || x);
+      return bits.slice(1).map((x, i) => [bits[i], x]);
     };
     return String(text || '').split('\n').map((line) => {
       const i = line.indexOf(':');
@@ -272,7 +284,7 @@
       const spring = /\((spring|springs back|sprung|momentary)\)\s*$/i.test(name);
       if (spring) name = name.replace(/\s*\([^)]*\)\s*$/, '').trim();
       if (!name) return null;
-      return { name, joins: i < 0 ? [] : line.slice(i + 1).split(',').map(pair).filter((j) => j && j[0] && j[1]), ...(spring ? { spring: true } : {}) };
+      return { name, joins: i < 0 ? [] : line.slice(i + 1).split(/[,;]/).flatMap(pairs).filter((j) => j[0] && j[1]), ...(spring ? { spring: true } : {}) };
     }).filter(Boolean);
   }
   /* For positions that spring back: where each goes when let go (the nearest position before it that stays put). */
@@ -406,24 +418,29 @@
     const n = parseFloat(m[1]), u = (m[2] || 's').toLowerCase();
     return n * (u === 'ms' ? 1 : u === 'm' || u === 'min' ? 60000 : 1000);
   }
-  /* A resistance as written: "470", "470R", "4k7", "1kΩ", "2.2 k", "1M", "0R1". In ohms, or null. */
+  /* A resistance as written: "470", "470R", "4k7", "1kΩ", "2.2 k", "1M", "0R1", "R47". In ohms, or null. */
   function parseOhms(v) {
-    const s = String(v == null ? '' : v).replace(/ohms?|Ω|Ω/gi, '').replace(/\s+/g, '');
+    const s = String(v == null ? '' : v).replace(/ohms?|[\u03a9\u2126]/gi, '').replace(/\s+/g, '');
     let m = /^(\d+)([RrkKmM])(\d+)$/.exec(s);
     const mul = (u) => (u === 'k' || u === 'K' ? 1e3 : u === 'M' ? 1e6 : u === 'm' ? 1e-3 : 1);
     if (m) return parseFloat(m[1] + '.' + m[3]) * mul(m[2]);
-    m = /^([\d.]+)([RrkKmM]?)$/.exec(s);
+    // R47 and k47 are 0.47 ohm and 470 ohm
+    m = /^([RrkKM])(\d+)$/.exec(s);
+    if (m) return parseFloat('0.' + m[2]) * mul(m[1]);
+    m = /^(\d+\.?\d*|\.\d+)([RrkKmM]?)$/.exec(s);
     return m && !isNaN(parseFloat(m[1])) ? parseFloat(m[1]) * mul(m[2]) : null;
   }
   function parseAmps(s) { const m = /([\d.]+)\s*A?/i.exec(String(s || '')); return m ? parseFloat(m[1]) : null; }
   /* Current a part draws, from its fields (amps, or watts at the system voltage). */
   function partCurrent(doc, p) {
     const pr = Loom.resolved(doc, p).props || {}, v = parseFloat((doc.settings || {}).volts) || 12;
-    if (pr.amps && /A/i.test(String(pr.amps)) && !/Ah/i.test(String(pr.amps))) return parseFloat(String(pr.amps)) || 0;
-    if (['load', 'motor', 'pump', 'compressor', 'fan', 'wiper_motor', 'winch'].includes(p.type) && pr.amps) return parseFloat(pr.amps) || 0;
+    // "0.4A", "400mA"; "5W", "1.2kW", "2 × 60W"
+    const ampsOf = (s) => (parseFloat(s) || 0) * (/\d\s*mA/.test(s) ? 0.001 : 1);
+    if (pr.amps && /A/i.test(String(pr.amps)) && !/Ah/i.test(String(pr.amps))) return ampsOf(String(pr.amps));
+    if (['load', 'motor', 'pump', 'compressor', 'fan', 'wiper_motor', 'winch'].includes(p.type) && pr.amps) return ampsOf(String(pr.amps));
     if (pr.watts) {
       const s = String(pr.watts), mul = /(\d+)\s*[×x*]\s*([\d.]+)/.exec(s);
-      const w = mul ? +mul[1] * parseFloat(mul[2]) : parseFloat(s);
+      const w = (mul ? +mul[1] * parseFloat(mul[2]) : parseFloat(s)) * (/\d\s*kW/i.test(s) ? 1000 : /\d\s*mW/.test(s) ? 0.001 : 1);
       if (w) return w / v;
     }
     if (p.current) return parseFloat(p.current) || 0;

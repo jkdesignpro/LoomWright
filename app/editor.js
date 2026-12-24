@@ -631,6 +631,7 @@
     L.views(project).forEach((v) => v.parts.forEach((p) => {
       const b = L.behaviour(v, p);
       if (b.timer) test.hasTimers = true;
+      if (b.kind === 'source' || b.liveFeed) test.supply = true;
       if (b.flasher && !test.flashers.some((f) => f.key === L.partKey(p))) test.flashers.push({ key: L.partKey(p), def: b.def || 0 });
     }));
     runTest();
@@ -733,7 +734,7 @@
     let w = null;
     if (target) { try { w = L.whyNotRunning(project, target, test.state); } catch (e) { console.warn(e); } }
     w = w || { found: false, changes: [], blind: [] };
-    test.why = { sheetId, partId: p.id, label: p.label || p.type, found: w.found, changes: w.changes.map((c) => ({ key: c.key, label: c.ref, to: c.to, v: c.value })), blind: w.blind };
+    test.why = { sheetId, partId: p.id, label: p.label || p.type, found: w.found, changes: w.changes.map((c) => ({ key: c.key, label: c.ref, to: c.to, v: c.value, back: c.back })), blind: w.blind, together: !!w.together };
     test.focus = null;
     refreshTest();
   }
@@ -742,6 +743,15 @@
     if (!w) return;
     w.changes.forEach((c) => { test.state[c.key] = c.v; });
     test.why = null;
+    // a push button is pressed, not held: it springs back after a moment, as it does when chosen from the list
+    const sprung = test.holdIn ? [] : w.changes.filter((c) => c.back != null), tt = test;
+    if (sprung.length) setTimeout(() => {
+      if (test !== tt) return;
+      const back = sprung.filter((c) => test.state[c.key] === c.v);
+      if (!back.length) return;
+      back.forEach((c) => { test.state[c.key] = c.back; });
+      test.why = null; refreshTest();
+    }, 1500);
     runTest();
     if (isRunning(w.sheetId, w.partId)) { test.focus = { sheetId: w.sheetId, partId: w.partId }; if (!test.flowSol) runTest(); }
     render(); inspector.force = true; inspector(); inspector.force = false;
@@ -803,7 +813,7 @@
     if (xrefEl) { followXref(xrefEl.dataset.xref); return; }
     if (test) {
       if (partEl && operate(partById(partEl.dataset.part), w)) return;
-      if (partEl) { const p = partById(partEl.dataset.part); const k = p && L.behaviour(doc, p).kind; if (p && (k === 'load' || k === 'relay' || L.behaviour(doc, p).lamp)) { focusLoad(p); return; } }
+      if (partEl) { const p = partById(partEl.dataset.part); const k = p && L.behaviour(doc, p).kind; if (p && (k === 'load' || k === 'relay' || L.behaviour(doc, p).lamp || L.behaviour(doc, p).lineLoad)) { focusLoad(p); return; } }
       startPan(e); return;
     }
     if (e.altKey && (pinEl || wireEl)) {
@@ -1396,15 +1406,19 @@
     if (!w) return '';
     const name = `<b>${esc(w.label)}</b>`;
     if (!w.found && w.blind.length) {
-      const names = w.blind.map((x) => `<button class="linkbtn" data-goto-part="${x.part}" data-goto-sheet="${x.sheetId}"><b>${esc(x.ref)}</b></button>`).join(` ${esc(t('or'))} `);
-      const why = w.blind[0].custom
-        ? t(w.blind.length === 1 ? 'passed power. That is a custom component with no switch positions, so LoomWright cannot tell when it does. If it is a switch, give it its positions in the component builder.' : 'passed power. Those are custom components with no switch positions, so LoomWright cannot tell when they do. If they are switches, give them their positions in the component builder.')
-        : t(w.blind.length === 1 ? 'passed power. That is a control module, and LoomWright does not look inside one. If it is really a switch, give it its Switch positions in its properties.' : 'passed power. Those are control modules, and LoomWright does not look inside one. If one is really a switch, give it its Switch positions in its properties.');
-      return `<div class="callout warn">${name} ${esc(t('is not running, and no setting of the switches makes it run. It would run if'))} ${names} ${esc(why)}</div><div class="row-btns"><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
+      // either any one of these would do (or), or all of them are in the way one after another (and)
+      const names = w.blind.map((x) => `<button class="linkbtn" data-goto-part="${x.part}" data-goto-sheet="${x.sheetId}"><b>${esc(x.ref)}</b></button>`).join(` ${esc(t(w.together ? 'and' : 'or'))} `);
+      const one = w.blind.length === 1;
+      const why = w.blind.every((x) => x.custom)
+        ? t(one ? 'passed power. That is a custom component with no switch positions, so LoomWright cannot tell when it does. If it is a switch, give it its positions in the component builder.' : 'passed power. Those are custom components with no switch positions, so LoomWright cannot tell when they do. If they are switches, give them their positions in the component builder.')
+        : w.blind.every((x) => !x.custom)
+          ? t(one ? 'passed power. That is a control module, and LoomWright does not look inside one. If it is really a switch, give it its Switch positions in its properties.' : 'passed power. Those are control modules, and LoomWright does not look inside one. If one is really a switch, give it its Switch positions in its properties.')
+          : t('passed power. LoomWright cannot tell when they do. A custom component that is a switch needs its positions (component builder), and a control module that is really a switch needs its Switch positions (properties).');
+      return `<div class="callout warn">${name} ${esc(t(!w.together ? 'is not running, and no setting of the switches makes it run. It would run if' : one || w.blind.length === 2 ? 'is not running, and no setting of the switches makes it run. It would run if both' : 'is not running, and no setting of the switches makes it run. It would run if all of'))} ${names} ${esc(why)}</div><div class="row-btns"><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
     }
     if (!w.found) return `<div class="callout warn">${name} ${esc(t('is not running, and no setting of up to three switches makes it run. Check that it has a feed and an earth.'))}</div><div class="row-btns"><button class="btn" data-act="test-why-fault">${esc(t('Fault finding'))}</button><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
     if (!w.changes.length) return `<div class="callout note">${name} ${esc(t('is not running although its switches are set for it. A timer relay in its circuit is holding it off.'))}</div><div class="row-btns"><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
-    return `<div class="callout note">${name} ${esc(t('is not running. It would run with:'))}<ul style="margin:4px 0 0;padding-left:18px">${w.changes.map((c) => `<li>${esc(c.label)}: <b>${esc(c.to)}</b></li>`).join('')}</ul></div><div class="row-btns"><button class="btn primary" data-act="test-why-apply">${esc(t(w.changes.length === 1 ? 'Make this change' : 'Make these changes'))}</button><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
+    return `<div class="callout note">${name} ${esc(t('is not running. It would run with:'))}<ul style="margin:4px 0 0;padding-left:18px">${w.changes.map((c) => `<li>${esc(c.label)}: <b>${esc(c.to)}</b>${c.back != null ? ` <span class="muted">(${esc(t('springs back'))})</span>` : ''}</li>`).join('')}</ul></div><div class="row-btns"><button class="btn primary" data-act="test-why-apply">${esc(t(w.changes.length === 1 ? 'Make this change' : 'Make these changes'))}</button><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
   }
   function testPanel() {
     const sim = test.sim, items = [];
@@ -1416,10 +1430,13 @@
     }));
     const lab = (id) => { for (const s of project.sheets) { const p = s.parts.find((x) => x.id === id); if (p) return p.label || p.type; } return id; };
     let h = `<div><span class="kicker">${esc(t('Live circuit test'))}</span><h2>${esc(t('Operate the circuit'))}</h2><p class="sub">${esc(t('Supplies are live. Change switches and fuses here or by clicking them on the sheet. Relays and contactors pull in when their coil is powered.'))}</p></div>`;
+    if (!test.supply) h += `<div class="callout warn">${esc(t('This project has no supply, so nothing can be live. Add a battery, a power supply or another source and wire the circuit to it.'))}</div>`;
     if (sim.shorts.length) h += `<div class="callout warn">${esc(t('Short circuit'))}: ${esc(sim.shorts.join(', '))} ${esc(t('is connected straight to earth in this state.'))}</div>`;
     h += sec('Controls', items.length ? items.map((x) => `<label class="fld"><span title="${esc((L.partDef(x.v, x.p.type) || {}).name || '')}">${esc(x.p.label || x.p.type)}</span><select data-test="${esc(x.st.key)}"${x.st.spring ? ` data-spring="${esc(JSON.stringify(x.st.spring))}"` : ''}>${x.st.states.map((s, i) => `<option value="${i}"${i === x.cur ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>`).join('') + (items.some((x) => x.st.spring) ? `<label class="fld check"><input type="checkbox" data-testhold${test.holdIn ? ' checked' : ''}><span>${esc(t('Hold push buttons and sprung positions in (no spring back)'))}</span></label>` : '') : `<p class="muted" style="margin:0">${esc(t('No switches, fuses or relays to operate.'))}</p>`);
-    const loads = [...sim.loads].map(lab), relays = [...sim.relays].map((k) => k.split('|').pop());
-    h += sec('Working now', `<div class="kv"><span>${esc(t('Loads on'))}</span><b>${loads.length}</b><span>${esc(t('Relays pulled in'))}</span><b>${relays.length}</b><span>${esc(t('Live wires'))}</span><b>${sim.wires.size}</b></div>${loads.length ? `<div class="mono" style="font-size:11.5px">${esc([...new Set(loads)].join(', '))}</div>` : ''}${test.blink ? `<p class="muted" style="margin:4px 0 0;font-size:11.5px">${esc(t('A flasher is working: the figures here are for the on beat.'))}</p>` : ''}${test.hasTimers ? `<div id="test-timers" class="mono" style="font-size:11.5px;margin-top:4px">${esc(timerText())}</div>` : ''}`);
+    const relays = [...sim.relays].map((k) => k.split('|').pop()), loads = [], named = new Set();
+    // what is running, by name: each one a link that shows its current path
+    project.sheets.forEach((s) => s.parts.forEach((p) => { const n = p.label || p.type; if (sim.loads.has(p.id) && !named.has(n)) { named.add(n); loads.push({ id: p.id, sheetId: s.id, name: n }); } }));
+    h += sec('Working now', `<div class="kv"><span>${esc(t('Loads on'))}</span><b>${loads.length}</b><span>${esc(t('Relays pulled in'))}</span><b>${relays.length}</b><span>${esc(t('Live wires'))}</span><b>${sim.wires.size}</b></div>${loads.length ? `<div class="mono" style="font-size:11.5px">${loads.map((x) => `<button class="linkbtn" data-goto-part="${x.id}" data-goto-sheet="${x.sheetId}" data-focus-part="${x.id}">${esc(x.name)}</button>`).join(', ')}</div>` : ''}${test.blink ? `<p class="muted" style="margin:4px 0 0;font-size:11.5px">${esc(t('A flasher is working: the figures here are for the on beat.'))}</p>` : ''}${test.hasTimers ? `<div id="test-timers" class="mono" style="font-size:11.5px;margin-top:4px">${esc(timerText())}</div>` : ''}`);
     h += sec('Current', `<label class="fld check"><input type="checkbox" data-testflow${test.flow ? ' checked' : ''}><span>${esc(t('Show current flow (moving dashes, faster for more amps)'))}</span></label>
       ${test.focus ? `<p style="margin:0">${esc(t('Showing the current path of'))} <b>${esc(lab(test.focus.partId))}</b>: ${esc(t('its feed, its earth and the switches and relays that make it run.'))}</p><div class="row-btns"><button class="btn" data-act="test-unfocus">${esc(t('Clear path'))}</button></div>` : `<p class="muted" style="margin:0;font-size:11.5px">${esc(t('Click a running load on the sheet, or in the list below, to light up the path its current takes. Click one that is not running to see what would make it run.'))}</p>`}${whyHTML()}`);
     h += `<div class="row-btns"><button class="btn" data-act="test-reset">${esc(t('Reset all'))}</button><button class="btn primary" data-act="test-off">${esc(t('Stop test'))}</button></div>`;
@@ -1427,13 +1444,15 @@
     if (sol) {
       const on = sol.loads.filter((x) => x.running);
       const cls = (st) => (st === 'low' ? 'bad' : st === 'check' ? 'warnc' : '');
-      h += sec('Voltage at each load', on.length ? `<table class="mini"><tr><th>${esc(t('Load'))}</th><th>V</th><th>A</th><th>${esc(t('Drop'))}</th></tr>${on.map((x) => `<tr class="${cls(x.status)}"><td><button class="linkbtn" data-goto-part="${x.part}" data-goto-sheet="${x.sheetId}" data-focus-part="${x.part}">${esc(x.ref)}</button></td><td>${x.volts == null ? '–' : x.volts.toFixed(2)}</td><td>${x.amps == null ? '–' : x.amps.toFixed(1)}</td><td>${x.dropPct == null ? esc(t('no rating')) : x.dropPct.toFixed(1) + '%'}</td></tr>`).join('')}</table>` : `<p class="muted" style="margin:0">${esc(t('Nothing is running.'))}</p>`);
+      const dc = on.length || sol.sources.length;
+      if (!dc && sim.loads.size) h += `<p class="muted" style="margin:0;font-size:11.5px">${esc(t('Volts and amps are worked out for battery and other DC circuits. Mains parts are shown as on or off only.'))}</p>`;
+      if (dc) h += sec('Voltage at each load', on.length ? `<table class="mini"><tr><th>${esc(t('Load'))}</th><th>V</th><th>A</th><th>${esc(t('Drop'))}</th></tr>${on.map((x) => `<tr class="${cls(x.status)}"><td><button class="linkbtn" data-goto-part="${x.part}" data-goto-sheet="${x.sheetId}" data-focus-part="${x.part}">${esc(x.ref)}</button></td><td>${x.volts == null ? '–' : x.volts.toFixed(2)}</td><td>${x.amps == null ? '–' : x.amps.toFixed(1)}</td><td>${x.dropPct == null ? esc(t('no rating')) : x.dropPct.toFixed(1) + '%'}</td></tr>`).join('')}</table>` : `<p class="muted" style="margin:0">${esc(t('Nothing is running.'))}</p>`);
       if (sol.fuses.length) h += sec('Fuses carrying current', `<table class="mini"><tr><th>${esc(t('Fuse'))}</th><th>A</th><th>${esc(t('Rating'))}</th><th>%</th></tr>${sol.fuses.map((f) => `<tr class="${f.status === 'over' ? 'bad' : f.status === 'high' ? 'warnc' : ''}"><td>${esc(f.ref)}</td><td>${f.amps.toFixed(1)}</td><td>${f.rating || '?'}</td><td>${f.pct == null ? '' : f.pct}</td></tr>`).join('')}</table>`);
-      h += sec('Supplies', `<table class="mini"><tr><th></th><th>V</th><th>A</th><th></th></tr>${sol.sources.map((x) => `<tr><td>${esc(x.ref)}</td><td>${x.volts.toFixed(2)}</td><td>${x.amps.toFixed(1)}</td><td class="muted">${esc(t(x.state))}</td></tr>`).join('')}</table>
+      if (dc) h += sec('Supplies', `<table class="mini"><tr><th></th><th>V</th><th>A</th><th></th></tr>${sol.sources.map((x) => `<tr><td>${esc(x.ref)}</td><td>${x.volts.toFixed(2)}</td><td>${x.amps.toFixed(1)}</td><td class="muted">${esc(t(x.state))}</td></tr>`).join('')}</table>
         <label class="fld"><span>${esc(t('Battery at rest, V'))}</span><input type="number" step="0.1" min="0" data-testbat value="${esc(test.battery || '')}" placeholder="${(12.6 * (sol.system / 12)).toFixed(1)}"></label>`);
       if (sol.notes.length) h += `<div class="callout">${sol.notes.map((n) => esc(n)).join('<br>')}</div>`;
     }
-    h += `<p class="muted" style="margin:0;font-size:11.5px">${esc(t('Volts and amps are worked out from wire sizes, lengths and load ratings: a guide to what a meter should read, not a measurement. Pick a load and use Fault finding for a step-by-step test.'))}</p>`;
+    if (!sol || sol.sources.length || sol.loads.some((x) => x.running)) h += `<p class="muted" style="margin:0;font-size:11.5px">${esc(t('Volts and amps are worked out from wire sizes, lengths and load ratings: a guide to what a meter should read, not a measurement. Pick a load and use Fault finding for a step-by-step test.'))}</p>`;
     h += `<div class="row-btns"><button class="btn" data-cmd="fault">${esc(t('Fault finding…'))}</button></div>`;
     return h;
   }
@@ -1446,8 +1465,21 @@
     if (p.type !== 'note' && p.type !== 'frame') props += fld('Reference', 'label', p.label);
     (d.props || []).forEach((pr) => {
       const v = r.props[pr.k];
-      if (pr.type === 'textarea') props += `<label class="fld"><span>${esc(t(pr.l))}</span><textarea id="f-prop-${pr.k}" data-field="prop:${pr.k}">${esc(v)}</textarea></label>`;
+      if (pr.type === 'textarea') { props += `<label class="fld"><span>${esc(t(pr.l))}</span><textarea id="f-prop-${pr.k}" data-field="prop:${pr.k}">${esc(v)}</textarea></label>`;
+        // switch positions typed on a control module: say so when they cannot work
+        if (p.type === 'module' && pr.k === 'positions' && String(v || '').trim()) {
+          const pos = L.parsePositions(v, r.pins), ids = new Set(r.pins.map((x) => String(x.id)));
+          const bad = [...new Set(pos.flatMap((x) => x.joins.flat()).filter((id) => !ids.has(String(id))))];
+          if (bad.length) props += `<div class="callout warn">${esc(t('No pin with this id:'))} ${esc(bad.join(', '))}</div>`;
+          else if (pos.length === 1) props += `<div class="callout warn">${esc(t('A switch needs at least two positions.'))}</div>`;
+        }
+      }
       else if (pr.type === 'int') props += fld(pr.l, 'prop:' + pr.k, v, 'number', `min="${pr.min}" max="${pr.max}" step="1"`);
+      else if (p.type === 'resistor' && pr.k === 'value') {
+        props += fld(pr.l, 'prop:' + pr.k, v);
+        // the live test and the volts and amps need a figure: say what is used when the value cannot be read
+        if (!(L.parseOhms(v) > 0)) props += `<p class="muted" style="margin:0;font-size:11.5px">${esc(t('The live test takes this as 1 kΩ. Write a value such as 470R, 4k7 or 1M for the real figure.'))}</p>`;
+      }
       else if (pr.type === 'select') props += selFld(pr.l, 'prop:' + pr.k, v, pr.options);
       else props += fld(pr.l, 'prop:' + pr.k, v);
     });
@@ -1692,7 +1724,7 @@
     else if (act === 'test-why-apply') applyWhy();
     else if (act === 'test-why-clear') { test.why = null; inspector.force = true; inspector(); inspector.force = false; }
     else if (act === 'test-why-fault') { const id = test.why.partId; if (test.why.sheetId !== sheetId) goSheet(test.why.sheetId); faultModal(id); }
-    else if (act === 'test-reset') { test.state = {}; test.sim = null; test.timers.clear(); test.off = new Set(); test.hold = new Set(); test.timerSig = '/'; test.left = null; test.focus = null; test.why = null; refreshTest(); }
+    else if (act === 'test-reset') { if (test.press) clearTimeout(test.press.timer); if (test.pending) clearTimeout(test.pending.timer); test.press = test.pending = null; test.state = {}; test.sim = null; test.timers.clear(); test.off = new Set(); test.hold = new Set(); test.timerSig = '/'; test.left = null; test.focus = null; test.why = null; refreshTest(); }
   });
 
   /* ---------------- Lists and reports ---------------- */
@@ -2535,12 +2567,13 @@
       if (!changes.length) return;
       pushHistory();
       changes.forEach(({ r, val }) => {
-        const n = parseFloat(val), watts = /w/i.test(val) || (r.field === 'watts' && !/a/i.test(val)), amps = !(n > 0) ? 0 : watts ? n / volts : n;
+        // "5W", "1.2kW", "0.4A", "400mA", or a bare number in the field's own unit
+        const watts = /w/i.test(val) || (r.field === 'watts' && !/a/i.test(val)), n = parseFloat(val) * (/\d\s*kW/i.test(val) ? 1000 : /\d\s*m[AW]/.test(val) ? 0.001 : 1), amps = !(n > 0) ? 0 : watts ? n / volts : n;
         // the same part drawn on several sheets takes the rating on each copy
         project.sheets.forEach((sh) => sh.parts.forEach((q) => {
           if (L.partKey(q) !== r.k) return;
           if (r.field === 'current') { if (amps > 0) q.current = String(+amps.toFixed(3)); else delete q.current; }
-          else { q.props = q.props || {}; q.props[r.field] = !(n > 0) ? '' : r.field === 'watts' ? (watts ? (/w/i.test(val) ? val : n + 'W') : +(n * volts).toFixed(1) + 'W') : (watts ? +amps.toFixed(2) + 'A' : /a/i.test(val) ? val : n + 'A'); }
+          else { q.props = q.props || {}; q.props[r.field] = !(n > 0) ? '' : r.field === 'watts' ? (watts ? (/w/i.test(val) ? val : n + 'W') : +(n * volts).toFixed(1) + 'W') : (watts ? +amps.toFixed(3) + 'A' : /a/i.test(val) ? val : n + 'A'); }
         }));
       });
       commit();

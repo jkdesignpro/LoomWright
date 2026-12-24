@@ -152,6 +152,36 @@ const server = http.createServer((q, r) => {
   assert.ok(await on('lb'), 'and clicking it again mends it');
   await E(() => window.LoomEditor.runCommand('test'));
 
+  step = 'mains motor in the live test';
+  await E(() => {
+    const L = window.Loom, tp = L.templateList().find((x) => x.id === 'dol-starter'), q = L.newDoc('Starter');
+    L.applyProjectType(q, 'factory');
+    const bl = L.templateBlock(tp.id, q); q.sheets[0].parts = bl.parts; q.sheets[0].wires = bl.wires;
+    const id = (type) => q.sheets[0].parts.find((p) => p.type === type).id;
+    window.__ids = { m: id('motor3'), stop: id('pb_stop') };
+    window.LoomEditor.loadProject(q, 'starter');
+  });
+  // a mains project shows the disclaimer a moment after it opens, the first time
+  await page.waitForTimeout(450);
+  const understood = page.locator('#modal:not([hidden]) .btn.primary').first();
+  if (await understood.count()) await understood.click();
+  await E(() => { window.LoomEditor.runCommand('test'); window.LoomEditor.runCommand('fit'); });
+  const centre = async (k) => { const bb = await page.locator(`#canvas [data-part="${await E((k) => window.__ids[k], k)}"]`).first().boundingBox(); return [bb.x + bb.width / 2, bb.y + bb.height / 2]; };
+  await page.mouse.click(...await centre('m'));
+  assert.ok(/springs back/.test(await page.locator('#inspector .callout.note').innerText()), 'a stopped motor is told it needs the start button, which springs back');
+  await page.locator('#inspector [data-act="test-why-apply"]').click();
+  assert.ok(await on('m'), 'making that change starts the motor');
+  assert.ok(await E(() => { const x = window.LoomEditor.liveTest; return !!x.focus && Object.values(x.state).includes(1); }), 'with the start button in and the motor\'s supply path shown');
+  assert.ok(await E(() => { const x = window.LoomEditor.liveTest, path = window.Loom.currentPath(x.flowSol, x.focus.sheetId, x.focus.partId); return !!path && path.wires.size >= 9; }), 'the path runs back through all three phases');
+  await page.waitForTimeout(1800);
+  assert.ok(await E(() => !Object.values(window.LoomEditor.liveTest.state).includes(1)) && await on('m'), 'the button springs back and the contactor holds the motor in');
+  await page.mouse.click(...await centre('stop')); await page.waitForTimeout(700);
+  assert.ok(!(await on('m')), 'the stop button drops it out');
+  await E(() => window.LoomEditor.runCommand('test'));
+  await E(() => { const L = window.Loom, q = L.newDoc('Bare'), v = L.view(q, 0); L.addPart(v, 'lamp', { x: 400, y: 200 }); window.LoomEditor.loadProject(q, 'bare'); window.LoomEditor.runCommand('test'); });
+  assert.ok(/no supply/.test(await page.locator('#inspector').innerText()), 'a project with no supply says so in the live test');
+  await E(() => window.LoomEditor.runCommand('test'));
+
   step = 'component builder keys';
   await E(() => window.LoomEditor.runCommand('builder'));
   const bs = await page.locator('#b-svg').boundingBox();

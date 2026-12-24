@@ -9,7 +9,7 @@ The **Fuses & loads** tab in the Lists pane is a fuse and relay schedule with a 
 A part's current comes from its fields:
 
 - a **current** field with amps in it, such as the Generic load's **Current** of `5A`,
-- or a **power** field in watts, divided by the system voltage. A lamp or light bar **Rating** of `55W` at 12 V is 4.6 A, and `2 × 60W` is read as 120 W, so 10 A.
+- or a **power** field in watts, divided by the system voltage. A lamp or light bar **Rating** of `55W` at 12 V is 4.6 A, and `2 × 60W` is read as 120 W, so 10 A. `1.2kW` and `400mA` are read as written.
 
 Some parts are counted in a fixed way:
 

@@ -596,4 +596,73 @@ assert.strictEqual(L.wireCode({ settings: { standard: 'sae' } }, { colour: 'brow
   assert.ok(svg.includes('stroke="#262b28"') && svg.includes('stroke="#d3261c"'), 'edge then colour');
 }
 
+// fourth round: what would make it run, in harder cases; values and positions as people write them
+{
+  const q = L.newDoc('why'), v = L.view(q, 0);
+  let n2 = 0;
+  const add = (type, props) => { const p = L.addPart(v, type, { x: (n2 % 6) * 200, y: Math.floor(n2 / 6) * 160 }); n2++; Object.assign(p.props = p.props || {}, props || {}); return p; };
+  const pins = (p) => L.resolved(v, p).pins.map((x) => x.id);
+  const wire = (a, ap, b, bp) => L.addWire(v, `${a.label}:${ap}`, `${b.label}:${bp}`);
+  const find = (p) => L.buildNet(q, { switches: 'open', relays: 'open', protect: false }).inv.find((it) => it.p.id === p.id);
+  const bat = add('battery'), g = add('ground_chassis'), sw = add('switch_spst'), lamp = add('lamp'), alt = add('alternator');
+  wire(bat, '-', g, 'G'); wire(bat, '+', sw, '1'); wire(sw, '2', lamp, '1'); wire(lamp, '2', alt, 'D+');
+  // a charge warning lamp has no earth of its own: it returns through the alternator's D+
+  let w = L.whyNotRunning(q, find(lamp), {});
+  assert.ok(w.found && w.changes.length === 1 && w.changes[0].ref === sw.label, 'a charge lamp that earths through D+ can be explained');
+  // a push button is named as a position that springs back
+  const pb = add('switch_push_no'), horn = add('horn');
+  wire(bat, '+', pb, '1'); wire(pb, '2', horn, pins(horn)[0]); wire(horn, pins(horn)[1], g, 'G');
+  w = L.whyNotRunning(q, find(horn), {});
+  assert.ok(w.found && w.changes[0].back === 0 && w.changes[0].value === 1, 'a sprung position says where it goes back to');
+  assert.strictEqual(L.whyNotRunning(q, find(lamp), {}).changes[0].back, undefined, 'a plain switch does not');
+
+  // a starter: battery on one pin all the time, the start signal through a custom part with no positions
+  L.updateCustomPart(q, { id: 'c_key', custom: true, cat: 'My components', name: 'Key switch', prefix: 'S', w: 60, h: 60, pins: [{ id: '5', x: 0, y: 20 }, { id: '4', x: 60, y: 20 }], shapes: [] });
+  L.updateCustomPart(q, { id: 'c_unit', custom: true, cat: 'My components', name: 'Radio', prefix: 'U', w: 60, h: 60, pins: [{ id: 'B', x: 0, y: 20 }, { id: 'A', x: 60, y: 20 }], shapes: [] });
+  const key = add('c_key'), st = add('starter_motor');
+  wire(bat, '+', st, '30'); wire(st, '31', g, 'G'); wire(bat, '+', key, '5'); wire(key, '4', st, '50');
+  w = L.whyNotRunning(q, find(st), {});
+  assert.ok(!w.found && !w.together && w.blind.length === 1 && w.blind[0].ref === key.label, 'a starter that is live on its battery pin is still waiting for its start signal');
+  // two blind parts one after the other are both needed
+  const mod = add('module'), pump = add('pump'), mp = pins(mod);
+  wire(key, '4', mod, mp[0]); wire(mod, mp[3], pump, pins(pump)[0]); wire(pump, pins(pump)[1], g, 'G');
+  w = L.whyNotRunning(q, find(pump), {});
+  assert.ok(!w.found && w.together && w.blind.map((x) => x.ref).sort().join() === [key.label, mod.label].sort().join(), 'a module behind a key switch: both are named, together');
+  // of several parts that would each do, the one named as a switch is the one to look at
+  const radio = add('c_unit');
+  wire(bat, '+', radio, 'B'); wire(radio, 'A', key, '4');
+  w = L.whyNotRunning(q, find(st), {});
+  assert.deepStrictEqual(w.blind.map((x) => x.ref), [key.label], 'the key switch, not the radio that happens to sit on the same wire');
+  assert.strictEqual(L.blindParts(q, find(st)).length, 2, 'though either would do');
+
+  // resistor values, ratings and positions as written
+  [['R47', 0.47], ['k47', 470], ['4.7k', 4700], ['1.2.3', null], ['1k\u2126', 1000]].forEach(([t, o]) => assert.strictEqual(L.parseOhms(t), o, 'ohms: ' + t));
+  const amps = (type, props) => +L.partCurrent(v, add(type, props)).toFixed(4);
+  assert.strictEqual(amps('motor', { amps: '400mA' }), 0.4, 'milliamps');
+  assert.strictEqual(amps('lamp', { watts: '1.2kW' }), 100, 'kilowatts');
+  assert.strictEqual(amps('lamp', { watts: '2 × 60W' }), 10, 'two lamps');
+  const pp = [{ id: '1', n: 'IGN' }, { id: '2' }, { id: '3', n: 'BAT' }, { id: 'IGN-1' }];
+  const joins = (t) => JSON.stringify(L.parsePositions('Off:\nOn: ' + t, pp)[1].joins);
+  assert.strictEqual(joins('3-1-2'), '[["3","1"],["1","2"]]', 'a run of pins joins them all');
+  assert.strictEqual(joins('3 to 1; bat to 2'), '[["3","1"],["3","2"]]', 'semicolons and names');
+  assert.strictEqual(joins('3-IGN-1-2'), '[["3","IGN-1"],["IGN-1","2"]]', 'the longest pin id wins');
+  assert.strictEqual(joins('3-1-9'), '[["3","1"],["1","9"]]', 'a pin that is not there is kept as written');
+}
+
+// a mains load has no volts and amps worked out, but its supply path can still be shown
+{
+  const tp = L.templateList().find((x) => x.id === 'dol-starter'), q = L.newDoc('dol'), v = L.view(q, 0);
+  L.applyProjectType(q, 'factory');
+  const bl = L.templateBlock(tp.id, q); q.sheets[0].parts = bl.parts; q.sheets[0].wires = bl.wires;
+  const inv = L.buildNet(q, { switches: 'open', relays: 'open', protect: false }).inv, m = inv.find((it) => it.p.type === 'motor3'), start = inv.find((it) => it.p.type === 'pb_start');
+  const w = L.whyNotRunning(q, m, {});
+  assert.ok(w.found && w.changes.length === 1 && w.changes[0].key === L.partKey(start.p) && w.changes[0].back === 0, 'the motor needs the start button, which springs back');
+  const pressed = L.simulate(q, { [L.partKey(start.p)]: 1 }), held = L.simulate(q, {}, { relays: pressed.relays });
+  assert.ok(pressed.loads.has(m.p.id) && held.loads.has(m.p.id), 'and the contactor holds itself in when the button is let go');
+  assert.strictEqual(L.currentPath(L.solveCircuit(q, {}), v.sheet.id, m.p.id), null, 'no path while it is stopped');
+  const path = L.currentPath(L.solveCircuit(q, {}, { relays: pressed.relays }), v.sheet.id, m.p.id);
+  const contactor = inv.find((it) => it.p.type === 'contactor'), wiresTo = v.wires.filter((x) => x.to.part === m.p.id && ['U', 'V', 'W'].includes(x.to.pin) || x.from.part === m.p.id && ['U', 'V', 'W'].includes(x.from.pin));
+  assert.ok(path && path.parts.has(m.p.id) && path.parts.has(contactor.p.id) && wiresTo.length === 3 && wiresTo.every((x) => path.wires.has(x.id)), 'its three phases are followed back through the contactor to the supply');
+}
+
 console.log(`ok: ${n} components, example project with ${s.sheets.length} sheets and ${L.wireList(s).length} wires`);

@@ -327,7 +327,22 @@
       els.filter((el) => el.owner === 'coil' && el.it && instKey(el.it) === k).forEach(through);
     };
     const mine = els.filter((el) => el.it && ((el.type === 'R' && el.owner) || (el.type === 'diode' && el.load)) && el.it.p.id === partId && (!sheetId || el.it.sheet.id === sheetId));
-    if (!mine.length) return null;
+    if (!mine.length) {
+      // a mains load (a motor, a light, a socket) takes no part in the DC sums: show the way its supply reaches it instead
+      const it = N.B.inv.find((x) => x.p.id === partId && (!sheetId || x.sheet.id === sheetId));
+      if (!it || !it.b.lineLoad) return null;
+      const adj = graphOf(N), srcs = new Map();
+      N.B.inv.forEach((x) => { const pin = x.b.kind === 'source' ? x.b.source : x.b.liveFeed; if (pin) srcs.set(key(x.sheet, x.p.id, pin), x); });
+      it.b.lineLoad.forEach((pin) => {
+        const feed = bfs(adj, key(it.sheet, it.p.id, pin), (x) => srcs.has(x), (to) => to === EARTH);
+        if (!feed) return;
+        parts.add(srcs.get(feed.nodes[0]).p.id);
+        feed.steps.forEach((st) => { take(st.e); if (st.e.kind === 'relay' && st.e.it) coil(st.e.it); });
+      });
+      if (!wires.size) return null;
+      parts.add(it.p.id);
+      return { wires, parts };
+    }
     const k = instKey(mine[0].it);
     els.filter((el) => el.it && instKey(el.it) === k && ((el.type === 'R' && el.owner) || (el.type === 'diode' && el.load))).forEach(through);
     return wires.size || parts.size > 1 ? { wires, parts } : null;
@@ -360,58 +375,71 @@
   function blindParts(d, target) {
     const project = projectOf(d);
     if (couldRun(project, target, null)) return [];
-    const { seen, inv, R } = reach(project, target), tk = instKey(target), cands = new Map();
-    inv.forEach((it) => {
-      const def = Loom.partDef(it.v, it.p.type) || {};
-      const blind = it.p.type === 'module' || (def.custom && !def.inside && !((def.positions || []).length >= 2));
-      if (!blind || it.b.kind !== 'other' || instKey(it) === tk || Loom.realPart(it.p.id) !== it.p.id || cands.has(partKey(it.p))) return;
-      const roots = Loom.resolved(it.v, it.p).pins.filter((pn) => it.v.wires.some((w) => (w.from.part === it.p.id && String(w.from.pin) === String(pn.id)) || (w.to.part === it.p.id && String(w.to.pin) === String(pn.id)))).map((pn) => R(it, pn.id));
-      if (new Set(roots).size < 2 || !roots.some((r) => seen.has(r))) return;
-      cands.set(partKey(it.p), { key: partKey(it.p), part: it.p.id, sheetId: it.sheet.id, ref: it.p.label || def.name || it.p.type, name: def.name || it.p.type, custom: !!def.custom });
-    });
+    const tk = instKey(target), cands = new Map();
+    // the blind parts that touch the load's circuit; then, taking those as conducting, the ones behind them
+    for (let round = 0; round < 6; round++) {
+      const { seen, inv, R } = reach(project, target, new Set(cands.keys())), before = cands.size;
+      inv.forEach((it) => {
+        const def = Loom.partDef(it.v, it.p.type) || {}, custom = !!def.custom && !def.inside && !((def.positions || []).length >= 2);
+        const blind = custom ? it.b.kind === 'other' || it.b.kind === 'load' : it.p.type === 'module' && it.b.kind === 'other';
+        if (!blind || instKey(it) === tk || Loom.realPart(it.p.id) !== it.p.id || cands.has(partKey(it.p))) return;
+        const roots = Loom.resolved(it.v, it.p).pins.filter((pn) => it.v.wires.some((w) => (w.from.part === it.p.id && String(w.from.pin) === String(pn.id)) || (w.to.part === it.p.id && String(w.to.pin) === String(pn.id)))).map((pn) => R(it, pn.id));
+        if (new Set(roots).size < 2 || !roots.some((r) => seen.has(r))) return;
+        cands.set(partKey(it.p), { key: partKey(it.p), part: it.p.id, sheetId: it.sheet.id, ref: it.p.label || def.name || it.p.type, name: def.name || it.p.type, custom });
+      });
+      if (cands.size === before) break;
+    }
     const one = [...cands.values()].filter((c) => couldRun(project, target, new Set([c.key])));
     if (one.length) return one;
-    // none on its own: several in a row. Keep the fewest that are needed together.
+    // none on its own: several in a row, all needed together. Keep the fewest, letting go first of the ones
+    // least likely to be the switch in the way (a module before a custom part, a part not named as a switch first).
     let keep = [...cands.keys()];
     if (keep.length < 2 || !couldRun(project, target, new Set(keep))) return [];
-    [...keep].forEach((k) => { const rest = keep.filter((x) => x !== k); if (rest.length && couldRun(project, target, new Set(rest))) keep = rest; });
-    return keep.map((k) => cands.get(k));
+    const rank = (k) => { const c = cands.get(k); return (c.custom ? 2 : 0) + (SWITCHLIKE.test(c.ref + ' ' + c.name) ? 1 : 0); };
+    [...keep].sort((x, y) => rank(x) - rank(y)).forEach((k) => { const rest = keep.filter((x) => x !== k); if (rest.length && couldRun(project, target, new Set(rest))) keep = rest; });
+    return keep.map((k) => ({ ...cands.get(k), together: keep.length > 1 }));
   }
+  const SWITCHLIKE = /switch|stalk|\bkey\b|ignition|selector|rocker|toggle|push ?button/i;
   /* The most hopeful case: every switch in all its positions at once, relays in only if their coil is then fed.
      Does the part touch both a supply and earth? through: parts taken as conducting (see blindParts). */
+  /* Is this part fed? A load across its supply and earth pins, a relay across its coil, a mains load on its
+     line pins: the same tests the live test makes. hot(root) is a live point, down the roots that count as earth. */
+  function fedAt(it, R, hot, down) {
+    const b = it.b, P = (pin) => R(it, pin);
+    const on = (pw, ea) => (pw || []).some((x) => hot(P(x)) && (ea || []).some((y) => down.has(P(y)) && P(y) !== P(x)));
+    if (b.kind === 'relay') return b.runInput ? hot(P(b.runInput)) : !!b.coil && (on([b.coil[0]], [b.coil[1]]) || on([b.coil[1]], [b.coil[0]]));
+    if (b.lineLoad) return b.lineLoadAll ? b.lineLoad.every((x) => hot(P(x))) : b.lineLoad.some((x) => hot(P(x)));
+    if (b.lamp && (on([b.lamp[0]], [b.lamp[1]]) || on([b.lamp[1]], [b.lamp[0]]))) return true;
+    if (b.kind === 'load' && b.power && b.earth) return on(b.power, b.earth) || (!!b.either && on(b.earth, b.power));
+    // anything else: it touches a supply and an earth
+    const roots = Loom.resolved(it.v, it.p).pins.map((pn) => P(pn.id));
+    return roots.some((x) => hot(x) && roots.some((y) => y !== x && down.has(y)));
+  }
   function couldRun(project, target, through) {
     const tk = instKey(target);
     let relays = new Set();
     for (let i = 0; i < 40; i++) {
-      const { uf, inv } = Loom.buildNet(project, { switches: 'closed', relays, through });
+      // sinks: points that reach earth through a resistance (an alternator's D+ at rest), which count as an earth
+      const { uf, inv } = Loom.buildNet(project, { switches: 'closed', relays, through }), sinks = [];
       inv.forEach((it) => {
         const b = it.b, k = (pin) => key(it.sheet, it.p.id, pin);
         if (b.kind === 'diode' || (b.kind === 'load' && b.anode)) uf.union(k(b.anode), k(b.cathode));
         if (b.kind === 'converter') uf.union(k(b.input), k(b.output));
-        if (b.pass) b.pass(0).forEach(([a, c]) => { if (c != null) uf.union(k(a), k(c)); });
+        if (b.pass) b.pass(0).forEach(([a, c]) => { if (c != null) uf.union(k(a), k(c)); else sinks.push(k(a)); });
       });
       const earth = uf.find(EARTH), live = new Set(), R = (it, pin) => uf.find(key(it.sheet, it.p.id, pin));
       inv.forEach((it) => {
         if (it.b.kind === 'source' && it.b.source) live.add(R(it, it.b.source));
         if (it.b.liveFeed) live.add(R(it, it.b.liveFeed));
       });
-      const hot = (r) => live.has(r) && r !== earth, next = new Set(relays);
-      inv.forEach((it) => {
-        if (it.b.kind !== 'relay') return;
-        let on;
-        if (it.b.runInput) on = hot(R(it, it.b.runInput));
-        else { const a = R(it, it.b.coil[0]), c = R(it, it.b.coil[1]); on = (hot(a) && c === earth) || (hot(c) && a === earth); }
-        if (on) next.add(partKey(it.p));
-      });
-      if (next.size === relays.size) {
-        const roots = inv.filter((it) => instKey(it) === tk).flatMap((it) => Loom.resolved(it.v, it.p).pins.map((pn) => R(it, pn.id)));
-        return roots.some(hot) && roots.some((r) => r === earth);
-      }
+      const hot = (r) => live.has(r) && r !== earth, next = new Set(relays), down = new Set([earth, ...sinks.map((x) => uf.find(x))]);
+      inv.forEach((it) => { if (it.b.kind === 'relay' && fedAt(it, R, hot, down)) next.add(partKey(it.p)); });
+      if (next.size === relays.size) return inv.some((it) => instKey(it) === tk && fedAt(it, R, hot, down));
       relays = next;
     }
     return false;
   }
-  function reach(project, target) {
+  function reach(project, target, through) {
     const { uf, inv } = Loom.buildNet(project, { switches: 'open', relays: 'open' });
     const R = (it, pin) => uf.find(key(it.sheet, it.p.id, pin));
     const earth = uf.find(EARTH), stops = new Set([earth]), adj = new Map();
@@ -429,6 +457,8 @@
       if (b.kind === 'diode' || (b.kind === 'load' && b.anode)) link(P(b.anode), P(b.cathode), it);
       if (b.kind === 'converter') link(P(b.input), P(b.output), it);
       if (b.pass) b.pass(0).forEach(([a, c]) => link(P(a), c == null ? earth : P(c), it));
+      // through: parts taken as passing power between all their pins (see blindParts)
+      if (through && through.has(partKey(it.p))) { const rs = Loom.resolved(it.v, it.p).pins.map((pn) => P(pn.id)).filter((r) => r !== earth); rs.slice(1).forEach((r) => link(rs[0], r, it)); }
     });
     const tk = instKey(target), found = new Set(), expanded = new Set(), seen = new Set();
     const walk = (starts) => {
@@ -462,21 +492,22 @@
   /* With every switch and relay contact closed at once, does the part touch both a supply and
      earth? If not, no switch state can make it run, and there is no need to search. */
   function canEverRun(project, target) {
-    const { uf, inv } = Loom.buildNet(project, { switches: 'closed', relays: 'closed' });
+    const { uf, inv } = Loom.buildNet(project, { switches: 'closed', relays: 'closed' }), sinks = [];
     inv.forEach((it) => {
       const b = it.b, k = (pin) => key(it.sheet, it.p.id, pin);
       if (b.kind === 'diode' || (b.kind === 'load' && b.anode)) uf.union(k(b.anode), k(b.cathode));
       if (b.kind === 'converter') uf.union(k(b.input), k(b.output));
-      if (b.pass) b.pass(0).forEach(([a, c]) => { if (c != null) uf.union(k(a), k(c)); });
+      // a resistance joins its ends; one that goes to earth (an alternator's D+ at rest) makes its end count as an earth
+      if (b.pass) b.pass(0).forEach(([a, c]) => { if (c != null) uf.union(k(a), k(c)); else sinks.push(k(a)); });
     });
     const live = new Set(), earth = uf.find(EARTH);
     inv.forEach((it) => {
       if (it.b.kind === 'source' && it.b.source) live.add(uf.find(key(it.sheet, it.p.id, it.b.source)));
       if (it.b.liveFeed) live.add(uf.find(key(it.sheet, it.p.id, it.b.liveFeed)));
     });
-    const tk = instKey(target);
-    const roots = inv.filter((it) => instKey(it) === tk).flatMap((it) => Loom.resolved(it.v, it.p).pins.map((pn) => uf.find(key(it.sheet, it.p.id, pn.id))));
-    return roots.some((r) => live.has(r) && r !== earth) && roots.some((r) => r === earth);
+    const tk = instKey(target), down = new Set([earth, ...sinks.map((x) => uf.find(x))]);
+    const R = (it, pin) => uf.find(key(it.sheet, it.p.id, pin)), hot = (r) => live.has(r) && r !== earth;
+    return inv.some((it) => instKey(it) === tk && fedAt(it, R, hot, down));
   }
 
   /* A switch state in which the load runs (on: true) or is off (on: false). Tries up to three
@@ -525,11 +556,22 @@
       const b = it.b, k = partKey(it.p);
       if (!b.states || b.follows || seen.has(k) || found[k] == null) return;
       seen.add(k);
-      if (found[k] !== (state[k] != null ? state[k] : b.def || 0)) changes.push({ key: k, ref: it.p.label || it.p.type, to: b.states[found[k]], value: found[k] });
+      if (found[k] !== (state[k] != null ? state[k] : b.def || 0)) {
+        const c = { key: k, ref: it.p.label || it.p.type, to: b.states[found[k]], value: found[k] };
+        // a position that springs back when let go, and where it goes back to
+        if (b.spring && b.spring[found[k]] != null) c.back = b.spring[found[k]];
+        changes.push(c);
+      }
     });
+    // blind: either any one of them would do, or (together) all of them are needed. Of several that would each do,
+    // the custom parts are the likely ones, then the parts named as switches.
     let blind = found ? [] : blindParts(project, target);
-    if (blind.some((x) => x.custom)) blind = blind.filter((x) => x.custom);
-    return { found: !!found, changes, blind };
+    const together = blind.some((x) => x.together);
+    if (!together) {
+      if (blind.some((x) => x.custom)) blind = blind.filter((x) => x.custom);
+      if (blind.some((x) => SWITCHLIKE.test(x.ref + ' ' + x.name))) blind = blind.filter((x) => SWITCHLIKE.test(x.ref + ' ' + x.name));
+    }
+    return { found: !!found, changes, blind, together };
   }
 
   /* Graph of the circuit in one state, for following a feed step by step. */
