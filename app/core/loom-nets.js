@@ -65,7 +65,7 @@
       if (p.type === 'net_label' && p.props.text) join(k('L'), 'NET:' + String(p.props.text).trim().toUpperCase(), { kind: 'net', ...at });
       if (p.type === 'offpage' && p.props.link) join(k('L'), 'NET:' + String(p.props.link).trim().toUpperCase(), { kind: 'net', ...at });
       if (b.kind === 'protect' && opts.protect !== false) {
-        const s = state(it); (b.switched ? b.switched(opts.blown && opts.blown.has(partKey(p)) ? 1 : s === 1 && b.states ? 1 : 0) : []).forEach(([a, c]) => join(k(a), k(c), { kind: 'fuse', ...at }));
+        const s = state(it); (b.switched ? b.switched(opts.blown && opts.blown.has(partKey(p)) ? 1 : b.states && s > 0 && s < b.states.length ? s : 0) : []).forEach(([a, c]) => join(k(a), k(c), { kind: 'fuse', ...at }));
       }
       if (b.kind === 'pdm' && opts.protect !== false) {
         b.outputs.forEach((o) => { if (opts.relays === 'closed' || (opts.pdm instanceof Set && opts.pdm.has(partKey(p) + '#' + o.pin))) join(k(b.input), k(o.pin), { kind: 'pdm', ...at }); });
@@ -77,6 +77,8 @@
         pairs.forEach(([a, c]) => join(k(a), k(c), { kind: 'switch', ...at }));
         if (b.earthWhen && (opts.switches === 'closed' || (opts.switches !== 'open' && b.earthWhen(state(it))))) join(k('1'), EARTH, { kind: 'switch', ...at });
       }
+      // resistances (a resistor, an alternator's field): listed as edges for the solver and fault finding, never joined
+      if (b.pass && edges) (b.pass(state(it)) || []).forEach(([x, y, ohms]) => edges.push({ a: k(x), b: y == null ? EARTH : k(y), kind: 'resistor', ohms, ...at }));
       if (b.kind === 'relay') {
         const on = opts.relays === 'closed' ? null : opts.relays instanceof Set ? opts.relays.has(partKey(p)) : false;
         const pairs = on == null ? [...b.contacts(true), ...b.contacts(false)] : b.contacts(on);
@@ -150,13 +152,22 @@
     let relays = opts.relays instanceof Set ? new Set(opts.relays) : new Set(), pdm = new Set(), result = null;
     for (let iter = 0; iter < 12; iter++) {
       const { uf, inv } = build(project, { state, relays, pdm, switches: 'state' });
-      const earth = uf.find(EARTH), powered = new Set();
+      const earth = uf.find(EARTH), powered = new Set(), passes = [];
       const rootOf = (it, pin) => uf.find(key(it.sheet, it.p.id, pin));
       inv.forEach((it) => {
         const b = it.b, s = state[partKey(it.p)] != null ? state[partKey(it.p)] : b.def || 0;
         if (b.kind === 'source' && (!b.sourceWhen || b.sourceWhen(s))) powered.add(rootOf(it, b.source));
         if (b.liveFeed) powered.add(rootOf(it, b.liveFeed));
+        if (b.pass) (b.pass(s) || []).forEach(([x, y]) => passes.push([rootOf(it, x), y == null ? earth : rootOf(it, y)]));
       });
+      // a resistance passes power on, and a return through one still counts as an earth; a point held
+      // live by a supply is never an earth, whatever hangs off it
+      const hard = new Set(powered), earthed = new Set([earth]);
+      for (let k = 0; k < 20 && passes.length; k++) {
+        const before = earthed.size;
+        passes.forEach(([a, c]) => { if (earthed.has(a) && !hard.has(c)) earthed.add(c); if (earthed.has(c) && !hard.has(a)) earthed.add(a); });
+        if (earthed.size === before) break;
+      }
       // diodes and converters pass power on; repeat until nothing changes
       for (let k = 0; k < 20; k++) {
         const before = powered.size;
@@ -168,6 +179,7 @@
             if (!en || powered.has(rootOf(it, b.enable))) powered.add(rootOf(it, b.output));
           }
         });
+        passes.forEach(([a, c]) => { if (powered.has(a) && a !== earth && c !== earth) powered.add(c); if (powered.has(c) && c !== earth && a !== earth) powered.add(a); });
         if (powered.size === before) break;
       }
       // coils: relays whose coil is powered. opts.off holds relays kept out all the same (a timer that has run
@@ -179,7 +191,7 @@
         if (it.b.runInput) { const r = rootOf(it, it.b.runInput); on = powered.has(r) && r !== earth; }
         else {
           const a = rootOf(it, it.b.coil[0]), c = rootOf(it, it.b.coil[1]);
-          on = (!it.b.needsJoined || it.b.needsJoined.every(([x, y]) => rootOf(it, x) === rootOf(it, y))) && ((powered.has(a) && c === earth) || (powered.has(c) && a === earth));
+          on = (!it.b.needsJoined || it.b.needsJoined.every(([x, y]) => rootOf(it, x) === rootOf(it, y))) && a !== c && ((powered.has(a) && a !== earth && earthed.has(c)) || (powered.has(c) && c !== earth && earthed.has(a)));
         }
         if (on) coils.add(partKey(it.p));
         if ((on || (hold && hold.has(partKey(it.p)))) && (!off || !off.has(partKey(it.p)))) next.add(partKey(it.p));
@@ -194,17 +206,17 @@
           if (on) nextPdm.add(partKey(it.p) + '#' + o.pin);
         });
       });
-      result = { uf, inv, earth, powered, relays: next, pdm: nextPdm, coils };
+      result = { uf, inv, earth, powered, earthed, relays: next, pdm: nextPdm, coils };
       if ([...next].sort().join() === [...relays].sort().join() && [...nextPdm].sort().join() === [...pdm].sort().join()) break;
       relays = next; pdm = nextPdm;
     }
-    const { uf, inv, earth, powered } = result;
+    const { uf, inv, earth, powered, earthed } = result;
     const live = (r) => powered.has(r) && r !== earth;
     const wires = new Set(), loads = new Set(), shorts = [];
     Loom.views(project).forEach((v) => v.wires.forEach((w) => { if (live(uf.find(key(v.sheet, w.from.part, w.from.pin)))) wires.add(w.id); }));
     inv.forEach((it) => {
       const b = it.b, R = (pin) => uf.find(key(it.sheet, it.p.id, pin));
-      const on = (pw, ea) => pw.some((x) => live(R(x))) && ea.some((x) => R(x) === earth);
+      const on = (pw, ea) => pw.some((x) => live(R(x)) && ea.some((y) => earthed.has(R(y)) && R(y) !== R(x)));
       if (b.kind === 'load' && (on(b.power, b.earth) || (b.either && on(b.earth, b.power)))) loads.add(it.p.id);
       if (b.lamp && (on([b.lamp[0]], [b.lamp[1]]) || on([b.lamp[1]], [b.lamp[0]]))) loads.add(it.p.id);
       if (b.lineLoad && (b.lineLoadAll ? b.lineLoad.every((x) => live(R(x))) : b.lineLoad.some((x) => live(R(x))))) loads.add(it.p.id);
@@ -245,7 +257,7 @@
   function partStates(d, p) {
     const v = d.sheet ? d : Loom.view(projectOf(d), 0);
     const b = Loom.behaviour(v, p);
-    return b.states ? { states: b.states, def: b.def || 0, key: partKey(p), ...(b.follows ? { follows: b.follows } : {}) } : null;
+    return b.states ? { states: b.states, def: b.def || 0, key: partKey(p), ...(b.follows ? { follows: b.follows } : {}), ...(b.spring ? { spring: b.spring } : {}), ...(b.ways ? { ways: b.ways } : {}) } : null;
   }
 
   /* ---------------- Fuse and relay schedule, load budget ---------------- */

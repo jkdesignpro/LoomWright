@@ -77,6 +77,8 @@ Heat: 5-1, 5-2
 Start: 5-1, 5-4
 ```
 
+Add `(spring)` after the name of a position that springs back when let go, such as `Start (spring): 5-1, 5-4`. In the live test it then stays in only while it is held, and goes back to the resting position before it. A pin can be written by its id or by its name.
+
 Then trace, the live test and fault finding treat it like a built-in switch: in the live test, click it to step through its positions, or pick one in the Properties pane. A pair naming a pin the component does not have is shown in a warning and ignored. Leave the box empty if the component is not a switch.
 
 Take the positions from the switch's own documentation or by testing it with a meter: never guess which terminals a position joins.

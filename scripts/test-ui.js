@@ -129,6 +129,29 @@ const server = http.createServer((q, r) => {
   assert.ok(await E(() => { const x = window.LoomEditor.liveTest; return !x.sim.loads.has(window.__ids.lb) && x.sim.loads.has(window.__ids.la); }), 'after a second the timer relay has dropped out; the flasher circuit carries on');
   await E(() => window.LoomEditor.runCommand('test'));
 
+  step = 'push button and fuse box';
+  await E(() => {
+    const L = window.Loom, q = L.newDoc('Press'), v = L.view(q, 0);
+    const bat = L.addPart(v, 'battery', { x: 400, y: 200 }), fb = L.addPart(v, 'fuse_box', { x: 540, y: 180, props: { ways: 2, ratings: '10A,10A' } }), pb = L.addPart(v, 'switch_push_no', { x: 720, y: 200 }), la = L.addPart(v, 'lamp', { x: 860, y: 190, props: { watts: '5W' } }), lb = L.addPart(v, 'lamp', { x: 860, y: 300, props: { watts: '5W' } }), g = L.addPart(v, 'ground_chassis', { x: 1000, y: 380 });
+    [[bat, '+', fb, 'IN'], [fb, '1', pb, '1'], [pb, '2', la, '1'], [la, '2', g, 'G'], [fb, '2', lb, '1'], [lb, '2', g, 'G'], [bat, '-', g, 'G']].forEach(([a, ap, b, bp]) => L.addWire(v, `${a.label}:${ap}`, `${b.label}:${bp}`, { gauge: '1.0', length: '1' }));
+    window.__ids = { la: la.id, lb: lb.id, pb: pb.id, fb: fb.id };
+    window.LoomEditor.loadProject(q, 'press');
+    window.LoomEditor.runCommand('test');
+  });
+  const on = (k) => E((k) => window.LoomEditor.liveTest.sim.loads.has(window.__ids[k]), k);
+  assert.deepStrictEqual([await on('la'), await on('lb')], [false, true], 'the lamp behind the push button is off, the other on');
+  const pbb = await page.locator(`#canvas [data-part="${await E(() => window.__ids.pb)}"]`).first().boundingBox();
+  await page.mouse.move(pbb.x + pbb.width / 2, pbb.y + pbb.height / 2); await page.mouse.down();
+  assert.ok(await on('la'), 'holding the push button in lights its lamp');
+  await page.mouse.up(); await page.waitForTimeout(700);
+  assert.ok(!(await on('la')), 'and it springs back when let go');
+  const way2 = await page.locator(`#canvas [data-pin="${await E(() => window.__ids.fb)}|2"]`).boundingBox();
+  await page.mouse.click(way2.x + way2.width / 2 - 18, way2.y + way2.height / 2);
+  assert.ok(!(await on('lb')), 'clicking a fuse in the fuse box blows that fuse');
+  await page.mouse.click(way2.x + way2.width / 2 - 18, way2.y + way2.height / 2);
+  assert.ok(await on('lb'), 'and clicking it again mends it');
+  await E(() => window.LoomEditor.runCommand('test'));
+
   step = 'component builder keys';
   await E(() => window.LoomEditor.runCommand('builder'));
   const bs = await page.locator('#b-svg').boundingBox();

@@ -742,14 +742,16 @@ server.registerTool('trace_circuit', {
 
 server.registerTool('test_circuit', {
   title: 'Live circuit test',
-  description: 'Switch parts on and off and see what would be powered: which loads run, which relays pull in, which wires are live, and any short to earth. Without set, lists the parts that can be switched and their states. Fuses can be set to Blown. Use then for a sequence, such as pressing and releasing a start button: relays pulled in by one step carry on to the next, so hold-in contacts latch. Checks connections only, not voltages or currents.',
-  inputSchema: { path: z.string(), set: z.record(z.union([z.string(), z.number()])).optional().describe('Part reference to state name or number, e.g. {"S1":"On","S2":"Up","F2":"Blown"}'), then: z.array(z.record(z.union([z.string(), z.number()]))).optional().describe('Further steps, each changing some parts from the step before, e.g. [{"S3":"Released"}]') },
+  description: 'Switch parts on and off and see what would be powered: which loads run, which relays pull in, which wires are live, and any short to earth. Without set, lists the parts that can be switched and their states. Fuses can be set to Blown, and one fuse of a fuse box to "Fuse 2 blown". Use then for a sequence, such as pressing and releasing a start button: relays pulled in by one step carry on to the next, so hold-in contacts latch. Use after_seconds to let time pass so timer relays act. Use explain to ask why a load is not running: it gives the fewest switch and fuse changes that would run it, or names the part in its way that cannot be seen through. Checks connections only, not voltages or currents.',
+  inputSchema: { path: z.string(), set: z.record(z.union([z.string(), z.number()])).optional().describe('Part reference to state name or number, e.g. {"S1":"On","S2":"Up","F2":"Blown"}. May be {} with explain.'), then: z.array(z.record(z.union([z.string(), z.number()]))).optional().describe('Further steps, each changing some parts from the step before, e.g. [{"S3":"Released"}]'),
+    after_seconds: z.number().min(0).max(3600).optional().describe('Let this many seconds pass after the last step, so timer relays run their delay'),
+    explain: z.array(z.string()).optional().describe('References of loads to explain, e.g. ["H1","M2"]') },
 }, wrap(async (a) => {
   const { project } = load(a.path);
   const sw = [];
-  L.views(project).forEach((v) => v.parts.forEach((p) => { const st = L.partStates(v, p); if (st && p.label && !sw.some((x) => x.key === st.key)) sw.push({ ...st, ref: p.label, sheet: v.sheet.name }); }));
+  L.views(project).forEach((v) => v.parts.forEach((p) => { const st = L.partStates(v, p); if (st && p.label && !sw.some((x) => x.key === st.key)) sw.push({ ...st, ref: p.label, sheet: v.sheet.name, flasher: !!L.behaviour(v, p).flasher }); }));
   const list = sw.map((x) => `  ${x.ref}: ${x.states.map((s, i) => (i === x.def ? `[${s}]` : s)).join(' | ')}`).join('\n');
-  if (!a.set || !Object.keys(a.set).length) return ok(`Parts you can switch (default state in brackets):\n${list || '  none'}`);
+  if ((!a.set || !Object.keys(a.set).length) && !(a.explain && a.explain.length)) return ok(`Parts you can switch (default state in brackets):\n${list || '  none'}`);
   const state = {};
   const apply = (set) => Object.entries(set).forEach(([ref, val]) => {
     const x = sw.find((s) => s.ref.toLowerCase() === ref.toLowerCase());
@@ -758,20 +760,51 @@ server.registerTool('test_circuit', {
     if (i < 0 || i >= x.states.length) throw new Error(`${ref} has no state "${val}". States: ${x.states.join(', ')}`);
     state[x.key] = i;
   });
-  apply(a.set);
+  apply(a.set || {});
   let r = L.simulate(project, state);
   (a.then || []).forEach((step) => { apply(step); r = L.simulate(project, state, { relays: r.relays }); });
+  // time: timer relays follow their delay, in at most 300 steps of a quarter second or more
+  let left = new Map(), hold = { off: new Set(), hold: new Set() };
+  if (a.after_seconds != null) {
+    const mem = new Map(), total = a.after_seconds * 1000, dt = Math.max(250, total / 300);
+    for (let t = 0; ; t = Math.min(total, t + dt)) {
+      for (let i = 0; i < 6; i++) {
+        const tm = L.timerStep(project, mem, r.coils, t), sig = (x) => [...x.off].sort().join() + '/' + [...x.hold].sort().join();
+        left = tm.left;
+        if (i && sig(tm) === sig(hold)) break;
+        hold = { off: tm.off, hold: tm.hold };
+        r = L.simulate(project, state, { relays: r.relays, ...hold });
+      }
+      if (t >= total) break;
+    }
+  }
+  // flashers: what goes off on their off beat is flashing
+  const flashing = new Set(), open = { ...state };
+  sw.forEach((x) => { if (x.flasher && (state[x.key] != null ? state[x.key] : x.def) === 1) open[x.key] = 0; });
+  if (Object.keys(open).some((k) => open[k] !== state[k])) { const off = L.simulate(project, open, { relays: r.relays, ...hold }); r.loads.forEach((id) => { if (!off.loads.has(id)) flashing.add(id); }); }
   const loads = [], relays = [...r.relays].map((k) => k.split('|')[1]);
   const live = {};
   L.views(project).forEach((v) => {
-    v.parts.forEach((p) => { const n = `${p.label || p.type} (${(L.partDef(v, p.type) || {}).name})`; if (r.loads.has(p.id) && !relays.includes(p.label) && !loads.includes(n)) loads.push(n); });
+    v.parts.forEach((p) => { const n = `${p.label || p.type} (${(L.partDef(v, p.type) || {}).name})${flashing.has(p.id) ? ' flashing' : ''}`; if (r.loads.has(p.id) && !relays.includes(p.label) && !loads.includes(n)) loads.push(n); });
     v.wires.forEach((w) => { if (r.wires.has(w.id)) (live[v.sheet.name] = live[v.sheet.name] || []).push(w.name); });
   });
-  const lines = [[a.set, ...(a.then || [])].map((st, i) => `${i ? 'Then' : 'Set'}: ${Object.entries(st).map(([k, v]) => `${k}=${v}`).join(', ')}`).join('\n')];
+  const lines = [[a.set || {}, ...(a.then || [])].map((st, i) => `${i ? 'Then' : 'Set'}: ${Object.entries(st).map(([k, v]) => `${k}=${v}`).join(', ') || 'nothing changed (parts as drawn)'}`).join('\n')];
+  if (a.after_seconds != null) lines.push(`After ${a.after_seconds} s${left.size ? `. Timers still running: ${[...left].map(([k, ms]) => `${k.split('|').pop()} ${Math.ceil(ms / 1000)} s left`).join(', ')}` : ''}:`);
   if (r.shorts.length) lines.push(`SHORT TO EARTH from ${r.shorts.join(', ')}: a fuse would blow.`);
   lines.push(`Running: ${loads.join(', ') || 'nothing'}`, `Relays pulled in: ${relays.join(', ') || 'none'}`, 'Live wires:');
   Object.entries(live).forEach(([s, ws]) => lines.push(`  ${s}: ${ws.join(', ')}`));
   if (!Object.keys(live).length) lines.push('  none');
+  (a.explain || []).forEach((ref) => {
+    const inv = L.buildNet(project, { switches: 'open', relays: 'open', protect: false }).inv;
+    const target = inv.find((it) => (it.p.label || '').toLowerCase() === ref.toLowerCase()) || inv.find((it) => (it.p.label || '').toLowerCase().split(/\s+/)[0] === ref.toLowerCase());
+    if (!target) { lines.push(`${ref}: no part with that reference.`); return; }
+    if (inv.some((it) => it.p.label === target.p.label && r.loads.has(it.p.id))) { lines.push(`${ref}: running.`); return; }
+    const w = L.whyNotRunning(project, target, state);
+    if (w.found && w.changes.length) lines.push(`${ref}: not running. It would run with ${w.changes.map((c) => `${c.ref}=${c.to}`).join(', ')}.`);
+    else if (w.found) lines.push(`${ref}: not running although its switches are set for it: a timer relay in its circuit is holding it off.`);
+    else if (w.blind.length) lines.push(`${ref}: not running, and no switch setting runs it. It would run if ${w.blind.map((x) => x.ref).join(' or ')} passed power: ${w.blind[0].custom ? 'a custom component with no switch positions (define_component positions, from its documentation only)' : 'a control module, which is not simulated (give it Switch positions if it is really a switch)'}.`);
+    else lines.push(`${ref}: not running, and no setting of up to three switches runs it. Check that it has a feed and an earth.`);
+  });
   lines.push('', 'This checks connections only, not voltages or currents.');
   return ok(lines.join('\n'));
 }));

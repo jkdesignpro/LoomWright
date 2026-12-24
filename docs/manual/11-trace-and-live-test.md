@@ -55,11 +55,18 @@ Start it with **Tools › Live circuit test**, or the **Test** button on the too
 
 ### Operating parts
 
-Click a part on the sheet to move it to its next position, or choose its position under **Controls** in the Properties pane. The parts you can operate, and their positions, are:
+Click a part on the sheet to move it to its next position, or choose its position under **Controls** in the Properties pane.
+
+**Positions that spring back.** A push button stays pressed only while you hold the mouse button down on it, and springs back when you let go, as the real one does. So does the **Start** position of the ignition switch, a start or stop button, and any position of your own switch marked `(spring)`. Where a switch has several resting positions as well, such as a key switch, a click moves between those, and holding the mouse button down on it goes to the sprung position until you let go. Chosen from **Controls**, a sprung position stays in for a moment and then goes back. To keep one in while you look at the circuit, tick **Hold push buttons and sprung positions in** under **Controls**.
+
+**Fuse boxes.** Click a fuse in a fuse box to blow that one fuse; click it again to mend it. **Controls** lists the box with **All fuses OK** and each fuse blown in turn. One fuse of a box can be blown at a time.
+
+The parts you can operate, and their positions, are:
 
 | Part | Positions |
 | --- | --- |
 | Blade fuse, Maxi / MIDI / ANL fuse, fusible link, circuit breaker | OK, Blown |
+| Fuse box, Lucas four-fuse box | All fuses OK, then each fuse blown |
 | Switch, push button (normally open), pressure and temperature switches | Open, Closed |
 | Push button (normally closed) | Closed, Pressed (open) |
 | Changeover switch | Position 1, Position 2 |
@@ -74,6 +81,7 @@ Click a part on the sheet to move it to its next position, or choose its positio
 | Flasher unit | Off, Flashing (on) (starts on) |
 | Winch control box | Stop, Wind in, Wind out |
 | A custom component with switch positions | The positions given in the component builder |
+| A control module with **Switch positions** filled in | The positions given there |
 | Alternator | Engine off, Engine running |
 | Solar panel | Dark, Sun |
 | Push button, start (NO), Push button, stop (NC), Emergency stop | Released, Pressed |
@@ -87,7 +95,7 @@ A **Contact of a contactor or relay** drawn apart from its coil follows the cont
 
 The live test remembers which relays and contactors were pulled in a moment ago. So a hold-in contact across a start button keeps the contactor in when you set the button back to **Released**, as a real latching circuit does. Press the stop button to drop it out. Stopping the live test and starting it again starts with every relay out.
 
-Fuse boxes always pass power to every way; to test a blown fuse, use separate fuse parts.
+**Resistors pass current.** A lamp or LED with a resistor in its feed or its earth runs, and the volts and amps allow for the resistor. With the engine off, the alternator's **D+ / IND** terminal sinks current to earth, so a charge warning lamp wired from the ignition feed to D+ lights with the ignition on and goes out when you set the alternator to **Engine running**.
 
 **Time runs in the live test.** A **Flasher unit** set to **Flashing** switches its output on and off, so the lamps it feeds flash. The figures in the Properties pane are for the on beat. A flasher with nothing switched on through it does nothing.
 
@@ -117,6 +125,8 @@ While a timer is running, **Working now** shows the time it has left. **Reset al
 LoomWright tries up to three changes at once. If none of them runs the load, it says so: check that the load has a feed and an earth, or use **Fault finding** for a step-by-step test. A load held off by a timer relay that has run out is named as that.
 
 Sometimes nothing can run a load because its feed, or the coil of a relay that switches it, goes through a part LoomWright cannot see inside. It then names that part: a **custom component with no switch positions** (a key switch drawn as a custom part, say), or a **control module**. Click the name to go to it. For a custom switch, give it its positions in the component builder, from its documentation, and the circuits behind it come to life. See [Component builder](09-component-builder.md).
+
+A **Control module / ECU** that is really a switch, such as a hazard switch or a column stalk drawn as a box of named pins, can be made to work without redrawing it. Select it and fill in **Switch positions** in the Properties pane, one position per line, in the same way as in the component builder: `Left: IN-OUT L`. Pins can be written by name or by id (`L1`, `R2`).
 
 ### Current flow and current paths
 

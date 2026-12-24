@@ -340,8 +340,9 @@
     if (p.type === 'psu24') { B.kind = 'source'; B.source = '+'; B.ret = '-'; B.earthPins = ['-']; return B; }
     if (p.type === 'ctrl_tx') { B.kind = 'source'; B.source = 'X1'; B.ret = 'X2'; B.earthPins = ['X2']; return B; }
     if (p.type === 'overload') { B.links = [['L1', 'T1'], ['L2', 'T2'], ['L3', 'T3']]; B.kind = 'switch'; B.states = ['Not tripped', 'Tripped']; B.switched = (s) => (s ? [] : [['95', '96']]); return B; }
-    if (p.type === 'pb_start') { B.kind = 'switch'; B.states = ['Released', 'Pressed']; B.switched = (s) => (s ? [['13', '14']] : []); return B; }
-    if (p.type === 'pb_stop' || p.type === 'estop') { B.kind = 'switch'; B.states = ['Released', 'Pressed']; B.switched = (s) => (s ? [] : [['11', '12']]); return B; }
+    if (p.type === 'pb_start') { B.kind = 'switch'; B.states = ['Released', 'Pressed']; B.switched = (s) => (s ? [['13', '14']] : []); B.spring = { 1: 0 }; return B; }
+    // a stop button springs back; an emergency stop stays in until it is reset
+    if (p.type === 'pb_stop' || p.type === 'estop') { B.kind = 'switch'; B.states = ['Released', 'Pressed']; B.switched = (s) => (s ? [] : [['11', '12']]); if (p.type === 'pb_stop') B.spring = { 1: 0 }; return B; }
     return B;
   };
 

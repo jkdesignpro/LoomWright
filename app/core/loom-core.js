@@ -309,7 +309,8 @@
   });
   def('module', {
     name: 'Control module / ECU', cat: 'Relays & control', prefix: 'U',
-    props: [{ k: 'left', l: 'Pins on left', d: 3, type: 'int', min: 0, max: 40 }, { k: 'right', l: 'Pins on right', d: 3, type: 'int', min: 0, max: 40 }, { k: 'names', l: 'Pin names (comma list, left then right)', d: '+12V,IGN,GND,OUT 1,OUT 2,CAN' }, { k: 'text', l: 'Text inside', d: 'ECU' }],
+    props: [{ k: 'left', l: 'Pins on left', d: 3, type: 'int', min: 0, max: 40 }, { k: 'right', l: 'Pins on right', d: 3, type: 'int', min: 0, max: 40 }, { k: 'names', l: 'Pin names (comma list, left then right)', d: '+12V,IGN,GND,OUT 1,OUT 2,CAN' }, { k: 'text', l: 'Text inside', d: 'ECU' },
+      { k: 'positions', l: 'Switch positions, if it is a switch (one per line, as Name: PIN-PIN, PIN-PIN)', d: '', type: 'textarea' }],
     gen(p) {
       const n = Math.max(1, p.left, p.right), h = n * 20 + 20, w = 140, names = String(p.names || '').split(',').map((s) => s.trim());
       const shapes = [R2(10, 0, 120, h, { rx: 4 }), T(70, h / 2 + 4, p.text || '', { size: 11, weight: 600 })];

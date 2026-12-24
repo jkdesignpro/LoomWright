@@ -543,6 +543,52 @@ assert.strictEqual(L.wireCode({ settings: { standard: 'sae' } }, { colour: 'brow
   assert.ok(L.behaviour(v, L.addPart(v, 'flasher')).flasher, 'a flasher unit is marked as one');
 }
 
+// resistors pass current; a return through one counts as an earth; the alternator's D+ sinks the charge lamp
+{
+  [['470', 470], ['470R', 470], ['4k7', 4700], ['1kΩ', 1000], ['2.2 k', 2200], ['1M', 1e6], ['0R1', 0.1], ['10 ohm', 10], ['big', null]].forEach(([t, v]) => assert.strictEqual(L.parseOhms(t), v, `parseOhms ${t}`));
+  const q = L.newDoc('res'), v = L.view(q, 0);
+  const bat = L.addPart(v, 'battery'), sw = L.addPart(v, 'switch_spst'), la = L.addPart(v, 'lamp', { props: { watts: '24W' } }), r = L.addPart(v, 'resistor', { props: { value: '6R' } }), g = L.addPart(v, 'ground_chassis');
+  const alt = L.addPart(v, 'alternator'), lc = L.addPart(v, 'lamp', { props: { watts: '2W' } }), pd = L.addPart(v, 'resistor', { props: { value: '10k' } }), lx = L.addPart(v, 'lamp', { props: { watts: '5W' } });
+  [[bat, '+', sw, '1'], [sw, '2', la, '1'], [la, '2', r, '1'], [r, '2', g, 'G'], [bat, '-', g, 'G'],
+    [sw, '2', lc, '1'], [lc, '2', alt, 'D+'], [alt, 'B+', bat, '+'], [alt, '-', g, 'G'],
+    [bat, '+', pd, '1'], [pd, '2', g, 'G'], [bat, '+', lx, '1'], [lx, '2', bat, '+']].forEach(([a, ap, b, bp]) => L.addWire(v, `${a.label}:${ap}`, `${b.label}:${bp}`, { gauge: '1.0', length: '0.5' }));
+  const on = { [L.partKey(sw)]: 1 }, run = { ...on, [L.partKey(alt)]: 1 };
+  assert.strictEqual(L.simulate(q, {}).loads.size, 0, 'nothing on with the switch open');
+  const s1 = L.simulate(q, on);
+  assert.ok(s1.loads.has(la.id), 'a lamp earthed through a resistor runs');
+  assert.ok(s1.loads.has(lc.id), 'the charge lamp lights with the ignition on and the engine stopped');
+  assert.ok(!s1.loads.has(lx.id) && !s1.shorts.length, 'a pull-down on the supply makes no earth of it, and no short');
+  assert.ok(!L.simulate(q, run).loads.has(lc.id), 'and goes out when the engine runs');
+  const sol = L.solveCircuit(q, on), ll = sol.load(v.sheet.id, la.id);
+  assert.ok(ll.running && Math.abs(ll.volts - 6.2) < 0.5, `a 6 ohm lamp behind a 6 ohm resistor gets about half the battery: ${ll.volts}`);
+  assert.ok(Math.abs(sol.load(v.sheet.id, lc.id).volts - 12) < 1, 'the charge lamp gets nearly the full voltage');
+  assert.ok(L.currentPath(sol, v.sheet.id, la.id).parts.has(r.id), 'the resistor is on the lamp\'s current path');
+}
+
+// a fuse box can have one fuse blown; a control module can be a switch; sprung positions
+{
+  const q = L.newDoc('box'), v = L.view(q, 0);
+  const bat = L.addPart(v, 'battery'), fb = L.addPart(v, 'fuse_box', { props: { ways: 3, ratings: '10A,10A,5A' } }), la = L.addPart(v, 'lamp'), lb = L.addPart(v, 'lamp'), g = L.addPart(v, 'ground_chassis');
+  const md = L.addPart(v, 'module', { props: { left: 1, right: 2, names: 'IN,OUT L,OUT R', positions: 'Off:\nLeft: IN-OUT L\nRight: L1 to R2\nBoth (spring): IN-OUT L, IN-OUT R' } }), lc = L.addPart(v, 'lamp'), key = L.addPart(v, 'ignition_switch'), pb = L.addPart(v, 'switch_push_no');
+  [[bat, '+', fb, 'IN'], [fb, 1, la, '1'], [fb, 2, lb, '1'], [la, '2', g, 'G'], [lb, '2', g, 'G'], [bat, '-', g, 'G'], [fb, 3, md, 'L1'], [md, 'R2', lc, '1'], [lc, '2', g, 'G']].forEach(([a, ap, b, bp]) => L.addWire(v, `${a.label}:${ap}`, `${b.label}:${bp}`, { gauge: '1.0', length: '1' }));
+  const fs = L.partStates(v, fb);
+  assert.deepStrictEqual(fs.states, ['All fuses OK', 'Fuse 1 blown', 'Fuse 2 blown', 'Fuse 3 blown']);
+  assert.deepStrictEqual(fs.ways, ['1', '2', '3']);
+  const all = L.simulate(q, {}), two = L.simulate(q, { [fs.key]: 2 });
+  assert.ok(all.loads.has(la.id) && all.loads.has(lb.id), 'every way feeds its load with the fuses good');
+  assert.ok(two.loads.has(la.id) && !two.loads.has(lb.id), 'fuse 2 blown takes out only its own load');
+  assert.ok(L.buildNet(q, { switches: 'open', relays: 'open' }).uf.find(`${v.sheet.id}|${fb.id}|2`) === L.buildNet(q, { switches: 'open', relays: 'open' }).uf.find(`${v.sheet.id}|${fb.id}|IN`), 'the drawn nets still join every way');
+  const ms = L.partStates(v, md);
+  assert.deepStrictEqual(ms.states, ['Off', 'Left', 'Right', 'Both'], 'a module with switch positions is a switch');
+  assert.deepStrictEqual(ms.spring, { 3: 2 }, 'a sprung position goes back to the resting one before it');
+  assert.ok(!L.simulate(q, {}).loads.has(lc.id) && !L.simulate(q, { [ms.key]: 1 }).loads.has(lc.id) && L.simulate(q, { [ms.key]: 2 }).loads.has(lc.id), 'pins named by name or by id');
+  assert.strictEqual(L.poweringState(q, lc.id)[ms.key], 2, 'fault finding finds the position');
+  assert.deepStrictEqual(L.partStates(v, key).spring, { 3: 2 }, 'the key springs back from Start to Ignition');
+  assert.deepStrictEqual(L.partStates(v, pb).spring, { 1: 0 }, 'a push button springs back');
+  assert.strictEqual(L.positionsText(L.parsePositions('Off:\nStart (spring): 5-1, 5-4', ['5', '1', '4'])), 'Off:\nStart (spring): 5-1, 5-4', 'positions survive a round trip as text');
+  md.props.positions = ''; assert.strictEqual(L.partStates(v, md), null, 'a module with no positions is not a switch');
+}
+
 // a line drawn as a wire has a dark edge under its colour
 {
   const svg = L.shapeSVG({ t: 'line', x1: 0, y1: 0, x2: 10, y2: 0, wire: true, stroke: '#d3261c', w: 2.2 });

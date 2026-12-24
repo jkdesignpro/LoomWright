@@ -16,7 +16,9 @@ Some parts are counted in a fixed way:
 - a relay coil counts as 0.2 A,
 - a DC-DC charger draws its rated output current plus 10% from its input.
 
-Parts without a current or power field, such as motors, pumps, fans and the winch, count as 0 A. To include them, use a **Generic load** with its **Current** filled in, or give your own component a field called `amps` (such as `amps = 8A`) or `watts`.
+A load with no current or power field of its own, such as a horn, a headlamp or your own component, has a **Current draw (A)** field in the Properties pane instead. Until it is filled in, the load counts as 0 A.
+
+**Tools › Load ratings** lists every load in the project in one table, those with no rating first, so you can fill them all in at once as watts (`5W`) or amps (`0.4A`). The same part drawn on several sheets is set on each. For lamps named as indicators, side, tail, stop, fog, reverse, number plate, interior, dash or headlamps, **Fill in typical LED figures** puts a typical figure for an LED lamp of that kind in each empty box. The figures are on the high side. Check them against the lamp itself before you rely on a fuse or wire size, then click **Apply**.
 
 Set the system voltage in the drawing settings; it is used for every conversion from watts.
 

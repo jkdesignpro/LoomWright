@@ -32,6 +32,18 @@
   it names that part.
 - **Live test: fuses near or over their rating** show their current and rating on the sheet, amber
   above 80% and red when they would blow. Click a pulled-in relay to see the path of its coil.
+- **Resistors pass current** in the live test, the solver and fault finding. A lamp or LED with a
+  resistor in its feed or earth now runs. The alternator's D+ terminal sinks the charge warning lamp
+  with the engine off.
+- **Push buttons and sprung positions spring back** in the live test: hold the mouse button down on a
+  push button, or on a key switch for Start. Mark a position of your own switch with `(spring)`.
+- **Blow one fuse of a fuse box** in the live test by clicking it.
+- **A control module can be a switch.** Fill in its new *Switch positions* field and a hazard switch or
+  column stalk drawn as a module works in trace, the live test and fault finding.
+- **Tools › Load ratings** sets the rating of every load in one table, and can fill in typical LED
+  figures for lamps to check. Loads with no rating field of their own gain a *Current draw* field.
+- The Claude add-on's `test_circuit` can let time pass (`after_seconds`) and explain why a load is not
+  running (`explain`).
 - **File › Open recent** in the desktop app.
 - The desktop app also keeps its backup of open projects and unsaved changes as a file, and
   LoomWright says so if it cannot keep a backup at all.

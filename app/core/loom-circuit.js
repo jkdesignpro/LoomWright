@@ -87,7 +87,7 @@
       } else {
         id = e.kind === 'mate' ? 'mate:' + [instKey(e.it), instKey(e.other)].sort().join('/') + ':' + pinOf(e.a)
           : e.kind + ':' + instKey(e.it) + ':' + pinOf(e.a) + '>' + (e.b === EARTH ? 'E' : pinOf(e.b));
-        r = CONTACT[e.kind] || 0.005;
+        r = e.kind === 'resistor' ? Math.max(e.ohms || 0, 1e-3) : CONTACT[e.kind] || 0.005;
       }
       if (seen.has(id)) return; seen.add(id);
       res.push({ ...e, r, id, guessed });
@@ -388,6 +388,7 @@
         const b = it.b, k = (pin) => key(it.sheet, it.p.id, pin);
         if (b.kind === 'diode' || (b.kind === 'load' && b.anode)) uf.union(k(b.anode), k(b.cathode));
         if (b.kind === 'converter') uf.union(k(b.input), k(b.output));
+        if (b.pass) b.pass(0).forEach(([a, c]) => { if (c != null) uf.union(k(a), k(c)); });
       });
       const earth = uf.find(EARTH), live = new Set(), R = (it, pin) => uf.find(key(it.sheet, it.p.id, pin));
       inv.forEach((it) => {
@@ -427,6 +428,7 @@
       if (b.kind === 'pdm') b.outputs.forEach((o) => link(P(b.input), P(o.pin), it));
       if (b.kind === 'diode' || (b.kind === 'load' && b.anode)) link(P(b.anode), P(b.cathode), it);
       if (b.kind === 'converter') link(P(b.input), P(b.output), it);
+      if (b.pass) b.pass(0).forEach(([a, c]) => link(P(a), c == null ? earth : P(c), it));
     });
     const tk = instKey(target), found = new Set(), expanded = new Set(), seen = new Set();
     const walk = (starts) => {
@@ -465,6 +467,7 @@
       const b = it.b, k = (pin) => key(it.sheet, it.p.id, pin);
       if (b.kind === 'diode' || (b.kind === 'load' && b.anode)) uf.union(k(b.anode), k(b.cathode));
       if (b.kind === 'converter') uf.union(k(b.input), k(b.output));
+      if (b.pass) b.pass(0).forEach(([a, c]) => { if (c != null) uf.union(k(a), k(c)); });
     });
     const live = new Set(), earth = uf.find(EARTH);
     inv.forEach((it) => {
@@ -509,6 +512,24 @@
     };
     for (let depth = 1; depth <= 3 && !found && budget > 0; depth++) tryDepth(depth, 0, base);
     return found;
+  }
+
+  /* Why a load is not running in a switch state, and what would run it: the fewest switch and fuse changes
+     (changes: [{ key, ref, to, value }]), or, when nothing runs it (found: false), the parts in its way that
+     the app cannot see through (blind, custom components first). Null if there is no such part. */
+  function whyNotRunning(d, ref, state = {}) {
+    const project = projectOf(d), target = typeof ref === 'object' ? ref : findPart(project, ref);
+    if (!target) return null;
+    const found = poweringState(project, target, { state, limit: 600 }), changes = [], seen = new Set();
+    if (found) Loom.buildNet(project, { switches: 'open', relays: 'open', protect: false }).inv.forEach((it) => {
+      const b = it.b, k = partKey(it.p);
+      if (!b.states || b.follows || seen.has(k) || found[k] == null) return;
+      seen.add(k);
+      if (found[k] !== (state[k] != null ? state[k] : b.def || 0)) changes.push({ key: k, ref: it.p.label || it.p.type, to: b.states[found[k]], value: found[k] });
+    });
+    let blind = found ? [] : blindParts(project, target);
+    if (blind.some((x) => x.custom)) blind = blind.filter((x) => x.custom);
+    return { found: !!found, changes, blind };
   }
 
   /* Graph of the circuit in one state, for following a feed step by step. */
@@ -851,6 +872,6 @@ ${f.notes.length ? `<ul class="fs-notes">${f.notes.map((n) => `<li>${esc(n)}</li
   }
   if (typeof Loom.PACK_CSS === 'string') Loom.PACK_CSS += FAULT_CSS;
 
-  Object.assign(Loom, { currentPath, blindParts, solveCircuit, poweringState, faultFind, faultSheetHTML, faultSheetText, faultTargets, loadVoltages, FAULT_SYMPTOMS: SYMPTOMS, FAULT_CSS });
+  Object.assign(Loom, { currentPath, blindParts, whyNotRunning, solveCircuit, poweringState, faultFind, faultSheetHTML, faultSheetText, faultTargets, loadVoltages, FAULT_SYMPTOMS: SYMPTOMS, FAULT_CSS });
   return Loom;
 });

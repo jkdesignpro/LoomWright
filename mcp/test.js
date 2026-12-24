@@ -92,6 +92,8 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
   const on = expect(await call('test_circuit', { path: 'test-horns', set: { S1: 1 } }), /Running: .*B1/, 'horn runs with the button pressed');
   console.log(on);
   expect(await call('test_circuit', { path: 'test-horns', set: { S1: 1, F1: 'Blown' } }), /Running: nothing/, 'blown fuse stops the horn');
+  expect(await call('test_circuit', { path: 'test-horns', explain: ['B1'] }), /B1: not running\. It would run with S1=/, 'explains what would run the horn');
+  expect(await call('test_circuit', { path: 'test-horns', set: { S1: 1 }, after_seconds: 5, explain: ['B1'] }), /After 5 s[\s\S]*B1: running\./, 'time passes and a running load is reported as running');
   const lb = expect(await call('load_budget', { path: 'test-horns' }), /F1 .*of 15 A/, 'load budget');
   console.log(lb);
   if ((lb.match(/F1 \(/g) || []).length !== 1) throw new Error('a fuse drawn on two sheets is listed twice');
@@ -132,6 +134,12 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
   const hc = expect(await call('check_diagram', { path: 'house', includeInfo: true }), /qualified electrician/, 'mains disclaimer with the checks');
   console.log(hc);
   expect(await call('report', { path: 'house', kind: 'circuits' }), /ring/, 'circuit schedule');
+  // time: a pulse timer relay drops out after its delay; a resistor in a lamp's return still lets it run
+  await call('create_diagram', { path: 'timer', title: 'Timer' });
+  for (const [type, ref, props] of [['battery', 'BAT1'], ['switch_spst', 'S1'], ['timer_relay', 'K1', { delay: '10s' }], ['lamp', 'H1'], ['resistor', 'R1', { value: '10R' }], ['ground_chassis', 'E1']]) await call('add_part', { path: 'timer', type, ref, ...(props ? { props } : {}) });
+  for (const [from, to] of [['BAT1:+', 'S1:1'], ['S1:2', 'K1:86'], ['K1:85', 'E1:G'], ['BAT1:+', 'K1:30'], ['K1:87', 'H1:1'], ['H1:2', 'R1:1'], ['R1:2', 'E1:G'], ['BAT1:-', 'E1:G']]) await call('add_wire', { path: 'timer', from, to, colour: 'red', gauge: 1 });
+  expect(await call('test_circuit', { path: 'timer', set: { S1: 'Closed' }, after_seconds: 4 }), /Timers still running: K1 6 s left[\s\S]*Running: H1/, 'timer still running after 4 s, lamp on through its resistor');
+  expect(await call('test_circuit', { path: 'timer', set: { S1: 'Closed' }, after_seconds: 12, explain: ['H1'] }), /Running: nothing[\s\S]*H1: not running although its switches are set/, 'timer has dropped out after 12 s');
   // factory
   console.log(await call('create_diagram', { path: 'panel', title: 'Panel' }));
   await call('project_settings', { path: 'panel', projectType: 'factory' });

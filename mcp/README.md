@@ -95,7 +95,7 @@ one). You can fine-tune it afterwards in the app's component builder.
 | `list_connector_series`, `define_cable` | Connector series, terminals, insulation and sleeving; multicore and screened cables |
 | `issue_revision`, `list_revisions`, `compare_revisions`, `restore_revision` | Revision history: issue A, B, C…, see what changed between any two, go back to one |
 | `trace_circuit` | Follow a wire or pin through every sheet, off-page link and mated connector |
-| `test_circuit` | Live test: switch parts on or off, blow a fuse, and see what runs (connections only, not voltages) |
+| `test_circuit` | Live test: switch parts on or off, blow a fuse, let time pass for timer relays, and see what runs or why a load does not (connections only, not voltages) |
 | `load_budget` | Fuse and relay schedule, load on each fuse, relay and supply |
 | `solve_circuit` | Estimated volts at each running load and amps in each fuse, from wire sizes and lengths (a guide, not a measurement) |
 | `fault_find` | A step-by-step meter test sheet for a load that does not work, will not switch off, blows its fuse or runs weak |

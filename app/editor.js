@@ -726,27 +726,14 @@
     test.focus = test.focus && test.focus.partId === p.id ? null : { sheetId, partId: p.id };
     refreshTest();
   }
-  /* A load that is not running: the fewest switch changes (up to three) that would run it, offered as one button. */
+  /* A load that is not running: the fewest switch changes (up to three) that would run it, offered as one
+     button, or the part in its way that the app cannot see through. */
   function whyNot(p) {
     const target = L.buildNet(project, { switches: 'open', relays: 'open', protect: false }).inv.find((it) => it.sheet.id === sheetId && it.p.id === p.id);
-    let found = null;
-    if (target) { try { found = L.poweringState(project, target, { state: test.state, limit: 600 }); } catch (e) { console.warn(e); } }
-    const changes = [];
-    if (found) {
-      const seen = new Set();
-      L.views(project).forEach((v) => v.parts.forEach((q) => {
-        const st = L.partStates(v, q);
-        if (!st || st.follows || seen.has(st.key) || found[st.key] == null) return;
-        seen.add(st.key);
-        const cur = test.state[st.key] != null ? test.state[st.key] : st.def;
-        if (found[st.key] !== cur) changes.push({ key: st.key, label: q.label || q.type, to: st.states[found[st.key]], v: found[st.key] });
-      }));
-    }
-    // nothing runs it: say so if that is because of a part the app cannot see through
-    let blind = [];
-    if (!found && target) { try { blind = L.blindParts(project, target); } catch (e) { console.warn(e); } }
-    if (blind.some((x) => x.custom)) blind = blind.filter((x) => x.custom);
-    test.why = { sheetId, partId: p.id, label: p.label || p.type, found: !!found, changes, blind };
+    let w = null;
+    if (target) { try { w = L.whyNotRunning(project, target, test.state); } catch (e) { console.warn(e); } }
+    w = w || { found: false, changes: [], blind: [] };
+    test.why = { sheetId, partId: p.id, label: p.label || p.type, found: w.found, changes: w.changes.map((c) => ({ key: c.key, label: c.ref, to: c.to, v: c.value })), blind: w.blind };
     test.focus = null;
     refreshTest();
   }
@@ -759,14 +746,50 @@
     if (isRunning(w.sheetId, w.partId)) { test.focus = { sheetId: w.sheetId, partId: w.partId }; if (!test.flowSol) runTest(); }
     render(); inspector.force = true; inspector(); inspector.force = false;
   }
-  function operate(p) {
+  /* Operate a part in the live test, at the point clicked. A fuse box blows the fuse nearest the click, or
+     mends it if that one was blown. A push button, or any position that springs back, stays in only while
+     the mouse button is held (unless "hold" is ticked); where a switch has several resting positions as
+     well, such as a key switch, a click moves between those and holding the button down goes to the sprung one. */
+  function operate(p, at) {
     const st = L.partStates(doc, p);
     if (!st) return false;
     if (st.follows) { toast(t('This contact follows its coil') + ' ' + st.follows.split('|').pop()); return true; }
     const cur = test.state[st.key] != null ? test.state[st.key] : st.def;
+    if (st.ways && at) {
+      let best = 0, bd = Infinity;
+      st.ways.forEach((pin, i) => { const q = L.pinPos(doc, { part: p.id, pin }); const d = q ? Math.hypot(q.x - at.x, q.y - at.y) : Infinity; if (d < bd) { bd = d; best = i + 1; } });
+      if (best) { setTestState(st.key, cur === best ? 0 : best); return true; }
+    }
+    if (st.spring && !test.holdIn) {
+      const sprung = Object.keys(st.spring).map(Number), stay = st.states.map((_, i) => i).filter((i) => st.spring[i] == null);
+      const go = sprung.find((i) => st.spring[i] === cur) != null ? sprung.find((i) => st.spring[i] === cur) : sprung[0];
+      if (test.press) { clearTimeout(test.press.timer); test.press = null; }
+      if (stay.length <= 1) pressIn(st.key, go, st.spring[go], true);
+      else test.pending = { key: st.key, next: stay[(stay.indexOf(cur) + 1) % stay.length], timer: setTimeout(() => { if (test && test.pending) { test.pending = null; pressIn(st.key, go, st.spring[go], true); } }, 350) };
+      return true;
+    }
     setTestState(st.key, (cur + 1) % st.states.length);
     return true;
   }
+  /* A sprung position: in now, and back when the mouse button is let go (never sooner than half a second,
+     so a quick click can be seen), or after a moment when it was chosen from the list. */
+  function pressIn(key, v, back, down) {
+    if (test.press) clearTimeout(test.press.timer);
+    const pr = test.press = { key, back, at: Date.now(), down };
+    setTestState(key, v);
+    if (!down) letGo(pr, 1500);
+  }
+  function letGo(pr, ms) {
+    pr.down = false;
+    pr.timer = setTimeout(() => { if (test && test.press === pr) { test.press = null; setTestState(pr.key, pr.back); } }, ms);
+  }
+  const pointerUp = () => {
+    if (!test) return;
+    if (test.pending) { clearTimeout(test.pending.timer); const pd = test.pending; test.pending = null; setTestState(pd.key, pd.next); }
+    else if (test.press && test.press.down) letGo(test.press, Math.max(0, 500 - (Date.now() - test.press.at)));
+  };
+  window.addEventListener('pointerup', pointerUp);
+  window.addEventListener('pointercancel', pointerUp);
 
   /* ---------------- Pointer input ---------------- */
   svg.addEventListener('pointerdown', (e) => {
@@ -779,7 +802,7 @@
     const pinEl = tg.closest('[data-pin]'), wpEl = tg.closest('[data-wp]'), midEl = tg.closest('[data-mid]'), partEl = tg.closest('[data-part]'), wireEl = tg.closest('[data-wire]'), labEl = tg.closest('[data-wlab]'), xrefEl = tg.closest('[data-xref]');
     if (xrefEl) { followXref(xrefEl.dataset.xref); return; }
     if (test) {
-      if (partEl && operate(partById(partEl.dataset.part))) return;
+      if (partEl && operate(partById(partEl.dataset.part), w)) return;
       if (partEl) { const p = partById(partEl.dataset.part); const k = p && L.behaviour(doc, p).kind; if (p && (k === 'load' || k === 'relay' || L.behaviour(doc, p).lamp)) { focusLoad(p); return; } }
       startPan(e); return;
     }
@@ -1376,7 +1399,7 @@
       const names = w.blind.map((x) => `<button class="linkbtn" data-goto-part="${x.part}" data-goto-sheet="${x.sheetId}"><b>${esc(x.ref)}</b></button>`).join(` ${esc(t('or'))} `);
       const why = w.blind[0].custom
         ? t(w.blind.length === 1 ? 'passed power. That is a custom component with no switch positions, so LoomWright cannot tell when it does. If it is a switch, give it its positions in the component builder.' : 'passed power. Those are custom components with no switch positions, so LoomWright cannot tell when they do. If they are switches, give them their positions in the component builder.')
-        : t(w.blind.length === 1 ? 'passed power. That is a control module, and LoomWright does not look inside one.' : 'passed power. Those are control modules, and LoomWright does not look inside one.');
+        : t(w.blind.length === 1 ? 'passed power. That is a control module, and LoomWright does not look inside one. If it is really a switch, give it its Switch positions in its properties.' : 'passed power. Those are control modules, and LoomWright does not look inside one. If one is really a switch, give it its Switch positions in its properties.');
       return `<div class="callout warn">${name} ${esc(t('is not running, and no setting of the switches makes it run. It would run if'))} ${names} ${esc(why)}</div><div class="row-btns"><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
     }
     if (!w.found) return `<div class="callout warn">${name} ${esc(t('is not running, and no setting of up to three switches makes it run. Check that it has a feed and an earth.'))}</div><div class="row-btns"><button class="btn" data-act="test-why-fault">${esc(t('Fault finding'))}</button><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
@@ -1394,7 +1417,7 @@
     const lab = (id) => { for (const s of project.sheets) { const p = s.parts.find((x) => x.id === id); if (p) return p.label || p.type; } return id; };
     let h = `<div><span class="kicker">${esc(t('Live circuit test'))}</span><h2>${esc(t('Operate the circuit'))}</h2><p class="sub">${esc(t('Supplies are live. Change switches and fuses here or by clicking them on the sheet. Relays and contactors pull in when their coil is powered.'))}</p></div>`;
     if (sim.shorts.length) h += `<div class="callout warn">${esc(t('Short circuit'))}: ${esc(sim.shorts.join(', '))} ${esc(t('is connected straight to earth in this state.'))}</div>`;
-    h += sec('Controls', items.length ? items.map((x) => `<label class="fld"><span title="${esc((L.partDef(x.v, x.p.type) || {}).name || '')}">${esc(x.p.label || x.p.type)}</span><select data-test="${esc(x.st.key)}">${x.st.states.map((s, i) => `<option value="${i}"${i === x.cur ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>`).join('') : `<p class="muted" style="margin:0">${esc(t('No switches, fuses or relays to operate.'))}</p>`);
+    h += sec('Controls', items.length ? items.map((x) => `<label class="fld"><span title="${esc((L.partDef(x.v, x.p.type) || {}).name || '')}">${esc(x.p.label || x.p.type)}</span><select data-test="${esc(x.st.key)}"${x.st.spring ? ` data-spring="${esc(JSON.stringify(x.st.spring))}"` : ''}>${x.st.states.map((s, i) => `<option value="${i}"${i === x.cur ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>`).join('') + (items.some((x) => x.st.spring) ? `<label class="fld check"><input type="checkbox" data-testhold${test.holdIn ? ' checked' : ''}><span>${esc(t('Hold push buttons and sprung positions in (no spring back)'))}</span></label>` : '') : `<p class="muted" style="margin:0">${esc(t('No switches, fuses or relays to operate.'))}</p>`);
     const loads = [...sim.loads].map(lab), relays = [...sim.relays].map((k) => k.split('|').pop());
     h += sec('Working now', `<div class="kv"><span>${esc(t('Loads on'))}</span><b>${loads.length}</b><span>${esc(t('Relays pulled in'))}</span><b>${relays.length}</b><span>${esc(t('Live wires'))}</span><b>${sim.wires.size}</b></div>${loads.length ? `<div class="mono" style="font-size:11.5px">${esc([...new Set(loads)].join(', '))}</div>` : ''}${test.blink ? `<p class="muted" style="margin:4px 0 0;font-size:11.5px">${esc(t('A flasher is working: the figures here are for the on beat.'))}</p>` : ''}${test.hasTimers ? `<div id="test-timers" class="mono" style="font-size:11.5px;margin-top:4px">${esc(timerText())}</div>` : ''}`);
     h += sec('Current', `<label class="fld check"><input type="checkbox" data-testflow${test.flow ? ' checked' : ''}><span>${esc(t('Show current flow (moving dashes, faster for more amps)'))}</span></label>
@@ -1428,6 +1451,8 @@
       else if (pr.type === 'select') props += selFld(pr.l, 'prop:' + pr.k, v, pr.options);
       else props += fld(pr.l, 'prop:' + pr.k, v);
     });
+    // a load with no rating field of its own (a horn, a headlamp, a custom part) takes its current here
+    if (L.behaviour(doc, p).kind === 'load' && !(d.props || []).some((x) => x.k === 'watts' || x.k === 'amps')) props += fld('Current draw (A)', 'data:current', p.current, 'number', 'min="0" step="0.1"');
     h += sec('Properties', props);
     if (!d.custom && (d.note || d.src)) h += sourceNote(d.note, d.src);
     if (p.type === 'conn') {
@@ -1556,7 +1581,12 @@
   insp.addEventListener('focusin', (e) => { if (e.target.matches('[data-field]')) snapBefore = snapshot(); });
   insp.addEventListener('input', (e) => { if (e.target.matches('[data-field]') && e.target.type !== 'checkbox' && e.target.tagName !== 'SELECT') applyField(e.target, true); });
   insp.addEventListener('change', (e) => {
-    if (e.target.dataset.test != null) { setTestState(e.target.dataset.test, +e.target.value); return; }
+    if (e.target.dataset.test != null) {
+      const sp = e.target.dataset.spring ? JSON.parse(e.target.dataset.spring) : null, v = +e.target.value;
+      if (sp && sp[v] != null && !test.holdIn) pressIn(e.target.dataset.test, v, sp[v], false); else setTestState(e.target.dataset.test, v);
+      return;
+    }
+    if (e.target.dataset.testhold != null) { test.holdIn = e.target.checked; return; }
     if (e.target.dataset.testflow != null) { test.flow = e.target.checked; try { localStorage.setItem('loomwright.flow', test.flow ? '1' : '0'); } catch (err) { /* storage unavailable */ } runTest(); render(); return; }
     if (e.target.dataset.testbat != null) { test.battery = parseFloat(e.target.value) || null; refreshTest(); return; }
     if (!e.target.matches('[data-field]')) return;
@@ -2475,6 +2505,48 @@
   }
 
   /* Renumber wires and part references in drawing order: sheet by sheet, top to bottom, left to right. */
+  /* Ratings for every load in one place. Loads with no rating come first: without one a load shows no volts
+     or amps in the live test and adds nothing to its fuse. Typical LED figures can be filled in to check. */
+  const LED_TYPICAL = [[/number|licen|plate/i, 1], [/dash|warning|tell|panel|gauge|illum|cluster/i, 0.5], [/indicator|flasher|turn|hazard/i, 3], [/stop|brake/i, 4], [/tail/i, 2], [/side|running|marker|position|parking/i, 2],
+    [/fog/i, 4], [/revers/i, 5], [/interior|courtesy|dome|\bmap\b|cabin|\bboot\b|load ?space/i, 3], [/\b(main|high)\b/i, 45], [/\b(dip|dipped|low)\b/i, 30], [/head/i, 40], [/work|spot|flood/i, 18]];
+  function ratingsModal() {
+    const rows = [], seen = new Set();
+    L.views(project).forEach((v) => v.parts.forEach((p) => {
+      const b = L.behaviour(v, p), k = L.partKey(p), d = L.partDef(v, p.type) || {};
+      if (b.kind !== 'load' || seen.has(k) || p.type === 'led' || L.realPart(p.id) !== p.id) return;
+      seen.add(k);
+      const pr = L.resolved(v, p).props || {}, field = (d.props || []).some((x) => x.k === 'watts') ? 'watts' : (d.props || []).some((x) => x.k === 'amps') ? 'amps' : 'current';
+      const now = field === 'current' ? (p.current ? p.current + 'A' : '') : String(pr[field] || '');
+      const lamp = d.cat === 'Lighting' || /lamp|light|indicator|beam/i.test(p.label || '');
+      const hint = lamp && field !== 'amps' ? (LED_TYPICAL.find(([re]) => re.test(p.label || '')) || [])[1] : null;
+      rows.push({ p, v, k, d, field, now, hint, rated: L.partCurrent(v, p) > 0 });
+    }));
+    if (!rows.length) { showMessage(t('Load ratings'), `<p>${esc(t('There are no loads in this project yet.'))}</p>`); return; }
+    rows.sort((a, b) => a.rated - b.rated || String(a.p.label).localeCompare(String(b.p.label), undefined, { numeric: true }));
+    const missing = rows.filter((r) => !r.rated).length, volts = parseFloat(project.settings.volts) || 12;
+    showModal(t('Load ratings'), `<p class="muted">${esc(t('What each load draws, as watts (5W) or amps (0.4A). A load with no rating shows no volts or amps in the live test and adds nothing to its fuse or to the wire sizes.'))} ${missing ? `<b>${missing}</b> ${esc(t('of'))} ${rows.length} ${esc(t('have none.'))}` : esc(t('Every load has one.'))}</p>
+      <div style="max-height:52vh;overflow:auto"><table class="mini"><tr><th>${esc(t('Load'))}</th><th>${esc(t('Part'))}</th><th>${esc(t('Rating'))}</th></tr>${rows.map((r, i) => `<tr><td>${esc(r.p.label || r.p.type)}</td><td class="muted">${esc(t(r.d.name || r.p.type))}</td><td><input data-rate="${i}" value="${esc(r.now)}" placeholder="${r.hint ? esc(t('typical LED') + ' ' + r.hint + 'W') : ''}" style="width:130px"></td></tr>`).join('')}</table></div>
+      <p class="muted" style="font-size:11.5px">${esc(t('Typical LED figures are on the high side, for lamps named as indicators, side, tail, stop, fog, reverse, number plate, interior, dash and headlamps. Check them against the lamp itself before relying on a fuse or wire size.'))}</p>
+      <div class="row-btns"><button class="btn primary" id="rate-go">${esc(t('Apply'))}</button><button class="btn" id="rate-led"${rows.some((r) => r.hint && !r.rated) ? '' : ' disabled'}>${esc(t('Fill in typical LED figures'))}</button><button class="btn" data-close>${esc(t('Cancel'))}</button></div>`);
+    $('#rate-led').onclick = () => rows.forEach((r, i) => { const el = $(`[data-rate="${i}"]`); if (r.hint && !el.value.trim()) el.value = r.hint + 'W'; });
+    $('#rate-go').onclick = () => {
+      const changes = rows.map((r, i) => ({ r, val: $(`[data-rate="${i}"]`).value.trim() })).filter((c) => c.val !== c.r.now);
+      closeModal();
+      if (!changes.length) return;
+      pushHistory();
+      changes.forEach(({ r, val }) => {
+        const n = parseFloat(val), watts = /w/i.test(val) || (r.field === 'watts' && !/a/i.test(val)), amps = !(n > 0) ? 0 : watts ? n / volts : n;
+        // the same part drawn on several sheets takes the rating on each copy
+        project.sheets.forEach((sh) => sh.parts.forEach((q) => {
+          if (L.partKey(q) !== r.k) return;
+          if (r.field === 'current') { if (amps > 0) q.current = String(+amps.toFixed(3)); else delete q.current; }
+          else { q.props = q.props || {}; q.props[r.field] = !(n > 0) ? '' : r.field === 'watts' ? (watts ? (/w/i.test(val) ? val : n + 'W') : +(n * volts).toFixed(1) + 'W') : (watts ? +amps.toFixed(2) + 'A' : /a/i.test(val) ? val : n + 'A'); }
+        }));
+      });
+      commit();
+      toast(`${changes.length} ${t(changes.length === 1 ? 'rating set' : 'ratings set')}`);
+    };
+  }
   function renumberModal() {
     showModal(t('Renumber'), `<p class="muted">${esc(t('Numbers wires and part references in drawing order: sheet by sheet, then top to bottom and left to right. A part drawn on several sheets keeps one reference. Connector mating references follow.'))}</p>
       <div class="sec"><label class="fld check"><input type="checkbox" id="rn-w" checked><span><b>${esc(t('Wires'))}</b></span></label>
@@ -2786,6 +2858,7 @@
       else { showTab('nets'); toast(t('Pick a circuit in the list, or Alt+click a wire or pin.')); }
     }, on: () => !!trace },
     test: { label: 'Live circuit test', run: () => (test ? endTest() : startTest()), on: () => !!test },
+    ratings: { label: 'Load ratings…', run: ratingsModal },
     fault: { label: 'Fault finding…', run: () => faultModal(only('part') ? only('part').id : null) },
     tidy: { label: 'Tidy wires', key: 'Shift+T', run: tidyCmd },
     stock: { label: 'My stock…', run: stockModal },
@@ -2826,7 +2899,7 @@
     ['View', ['pane-parts', 'pane-project', 'pane-history', 'pane-props', 'tables', '-', 'zoom-in', 'zoom-out', 'fit', '-', 'junctions', 'xrefs', 'bw', '-', 'theme', 'workdark', 'language']],
     ['Arrange', ['rotate', 'flip', '-', 'align-left', 'align-centre', 'align-right', 'align-top', 'align-middle', 'align-bottom', '-', 'dist-h', 'dist-v', '-', 'tidy']],
     ['Sheet', ['sheet-new', 'sheet-dup', 'sheet-rename', 'sheet-del', '-', 'sheet-left', 'sheet-right', '-', 'sheet-prev', 'sheet-next']],
-    ['Tools', ['trace', 'test', 'fault', '-', 'formboard', 'locations', '-', 'builder', 'colours', 'cables', '-', 'stock', 'build-share', 'build-import', '-', 'lib-import', 'lib-export', '-', 'number-potential', 'check']],
+    ['Tools', ['trace', 'test', 'fault', 'ratings', '-', 'formboard', 'locations', '-', 'builder', 'colours', 'cables', '-', 'stock', 'build-share', 'build-import', '-', 'lib-import', 'lib-export', '-', 'number-potential', 'check']],
     ['Reports', ['wires', 'bom', 'cable', 'usage', 'fuses', 'connectors', 'cutlist', 'build', 'shop', 'nets', 'schedule', 'motors', 'terminals', 'plcio', 'power', '-', 'print-pack', 'print-labels', '-', 'export-wires', 'export-bom', 'export-cable', 'export-cut', 'export-connectors', 'export-fuses', 'export-voltages', 'export-shop', 'export-labels', 'export-usage', 'export-schedule', 'export-motors', 'export-terminals', 'export-plcio', 'export-power']],
     ['Revision', ['rev-issue', 'rev-compare', 'pane-history', '-', 'savepoint']],
     ['Help', ['manual', 'claude', 'help', '-', 'disclaimer', 'about']],
