@@ -13,9 +13,15 @@
   const EARTH = 'EARTH';
 
   class UF {
-    constructor() { this.p = new Map(); }
+    constructor() { this.p = new Map(); this.n = new Map(); }
     find(a) { let r = a; while (this.p.has(r) && this.p.get(r) !== r) r = this.p.get(r); if (!this.p.has(r)) this.p.set(r, r); let x = a; while (x !== r) { const n = this.p.get(x); this.p.set(x, r); x = n; } return r; }
-    union(a, b) { const ra = this.find(a), rb = this.find(b); if (ra !== rb) this.p.set(ra, rb); }
+    // the smaller group joins the larger, so look-ups stay short on big projects
+    union(a, b) {
+      const ra = this.find(a), rb = this.find(b);
+      if (ra === rb) return;
+      const na = this.n.get(ra) || 1, nb = this.n.get(rb) || 1;
+      if (na > nb) { this.p.set(rb, ra); this.n.set(ra, na + nb); } else { this.p.set(ra, rb); this.n.set(rb, na + nb); }
+    }
   }
   const projectOf = (d) => (d && d.project) || d;
   const key = (sheet, partId, pinId) => `${sheet.id}|${partId}|${pinId}`;

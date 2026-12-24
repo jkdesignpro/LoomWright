@@ -402,6 +402,14 @@
     if (project.settings.autoColour && L.suggestColours) {
       try { const sg = L.suggestColours(project, sheetId, w, { inventory: userLib.inventory, limit: 1 }).suggestions[0]; if (sg) { w.colour = sg.colour; if (sg.tracer) w.tracer = sg.tracer; else delete w.tracer; } } catch (e) { console.warn(e); }
     }
+    // a new earth wire in a vehicle project takes the standard's earth colour (black for Lucas)
+    else if (ptype() === 'vehicle' && L.COLOUR_CONVENTIONS) {
+      const conv = L.COLOUR_CONVENTIONS[project.settings.standard || 'lr'];
+      if (conv && conv.earth && L.colourById(doc, conv.earth)) {
+        const B = L.buildNet(project, { switches: 'open', relays: 'open', protect: false });
+        if (B.uf.find(`${sheetId}|${w.from.part}|${w.from.pin}`) === B.uf.find(L.EARTH)) { w.colour = conv.earth; delete w.tracer; }
+      }
+    }
     // a pin with a lead colour (the pigtail of a prewired box) gives a new wire its colour
     const lead = [draft.from, end].map((e) => { const p = doc.parts.find((x) => x.id === e.part); const pn = p && L.resolved(doc, p).pins.find((q) => String(q.id) === String(e.pin)); return pn && pn.c && L.colourById(doc, pn.c) ? pn : null; }).find(Boolean);
     if (lead) { w.colour = lead.c; if (lead.tr && L.colourById(doc, lead.tr)) w.tracer = lead.tr; else delete w.tracer; }

@@ -30,9 +30,16 @@
   const LOGICAL = new Set(['offpage', 'net_label']);    // drawing aids, not places you can put a probe
 
   class UF {
-    constructor() { this.p = new Map(); }
+    constructor() { this.p = new Map(); this.n = new Map(); }
     find(a) { let r = a; while (this.p.has(r) && this.p.get(r) !== r) r = this.p.get(r); if (!this.p.has(r)) this.p.set(r, r); let x = a; while (x !== r) { const n = this.p.get(x); this.p.set(x, r); x = n; } return r; }
-    union(a, b) { const ra = this.find(a), rb = this.find(b); if (ra !== rb) this.p.set(ra, rb); }
+    // the smaller group joins the larger, so look-ups stay short on big projects
+    union(a, b) {
+      const ra = this.find(a), rb = this.find(b);
+      if (ra === rb) return;
+      const na = this.n.get(ra) || 1, nb = this.n.get(rb) || 1;
+      // EARTH stays the root of its group: other code compares roots with uf.find(EARTH), which is the same either way
+      if (na > nb) { this.p.set(rb, ra); this.n.set(ra, na + nb); } else { this.p.set(ra, rb); this.n.set(rb, na + nb); }
+    }
   }
   const instKey = (it) => (it.p.label ? partKey(it.p) : it.p.id + '@' + it.sheet.id);
   const refOf = (it) => it.p.label || (Loom.partDef(it.v, it.p.type) || {}).name || it.p.type;
@@ -346,6 +353,25 @@
     return new Set([...found].map((it) => partKey(it.p)));
   }
 
+  /* With every switch and relay contact closed at once, does the part touch both a supply and
+     earth? If not, no switch state can make it run, and there is no need to search. */
+  function canEverRun(project, target) {
+    const { uf, inv } = Loom.buildNet(project, { switches: 'closed', relays: 'closed' });
+    inv.forEach((it) => {
+      const b = it.b, k = (pin) => key(it.sheet, it.p.id, pin);
+      if (b.kind === 'diode' || (b.kind === 'load' && b.anode)) uf.union(k(b.anode), k(b.cathode));
+      if (b.kind === 'converter') uf.union(k(b.input), k(b.output));
+    });
+    const live = new Set(), earth = uf.find(EARTH);
+    inv.forEach((it) => {
+      if (it.b.kind === 'source' && it.b.source) live.add(uf.find(key(it.sheet, it.p.id, it.b.source)));
+      if (it.b.liveFeed) live.add(uf.find(key(it.sheet, it.p.id, it.b.liveFeed)));
+    });
+    const tk = instKey(target);
+    const roots = inv.filter((it) => instKey(it) === tk).flatMap((it) => Loom.resolved(it.v, it.p).pins.map((pn) => uf.find(key(it.sheet, it.p.id, pn.id))));
+    return roots.some((r) => live.has(r) && r !== earth) && roots.some((r) => r === earth);
+  }
+
   /* A switch state in which the load runs (on: true) or is off (on: false). Tries up to three
      changes from the drawn defaults; fuses are kept intact. */
   function poweringState(d, ref, opts = {}) {
@@ -363,6 +389,7 @@
     });
     const runs = (st) => { const s = Loom.simulate(project, st); return [...ids].some((id) => s.loads.has(id)); };
     if (runs(base) === want) return base;
+    if (want && !target.b.lineLoad && !canEverRun(project, target)) return null;
     // only switches that can reach this part's circuit are worth trying: on a big project the
     // full search tried thousands of states for nothing (minutes for a build pack)
     const near = relevantParts(project, target);

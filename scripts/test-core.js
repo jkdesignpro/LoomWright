@@ -456,6 +456,21 @@ assert.strictEqual(L.wireCode({ settings: { standard: 'sae' } }, { colour: 'brow
   assert.ok(L.poweringState(q, last.id), 'a switched lamp still finds its switch');
 }
 
+// earth colour: earths in black (Lucas), and plain black kept for earths
+{
+  const q = L.newDoc('earthcol'), v = L.view(q, 0);
+  const bat = L.addPart(v, 'battery'), la = L.addPart(v, 'lamp'), g = L.addPart(v, 'ground_chassis');
+  const feed = L.addWire(v, `${bat.label}:+`, `${la.label}:1`, { colour: 'black' });
+  const ret = L.addWire(v, `${la.label}:2`, `${g.label}:G`, { colour: 'red' });
+  const ec = () => L.validate(q).filter((c) => c.rule === 'EARTH-COLOUR');
+  assert.deepStrictEqual(ec().map((c) => [c.wire, c.level]).sort(), [[feed.id, 'warn'], [ret.id, 'info']].sort(), 'a black feed and a red earth are both found');
+  feed.colour = 'brown'; ret.colour = 'black';
+  assert.strictEqual(ec().length, 0, 'brown feed and black earth are fine');
+  q.settings.projectType = 'household';
+  ret.colour = 'red';
+  assert.strictEqual(ec().length, 0, 'not applied outside vehicle projects');
+}
+
 // a line drawn as a wire has a dark edge under its colour
 {
   const svg = L.shapeSVG({ t: 'line', x1: 0, y1: 0, x2: 10, y2: 0, wire: true, stroke: '#d3261c', w: 2.2 });
