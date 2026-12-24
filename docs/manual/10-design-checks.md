@@ -55,6 +55,7 @@ Household and factory projects have their own checks as well. They are described
 - **A pin left unconnected** on a part that normally has every pin used. Parts that often have spare pins, such as fuse boxes, connectors, busbars, terminal strips, modules, ICs, rotary and 8-pin rocker switches and DC-DC chargers, are not reported pin by pin.
 - **A circuit using more than one colour.** That is fine across a connector, where the colour may change; otherwise it is usual to keep one colour per circuit.
 - **A colour used for different circuits in one harness.** Tell the wires apart by wire number or a sleeve.
+- **Earth colour** (vehicle projects). An earth wire that is not in the standard's earth colour (black for Lucas / Land Rover and SAE, brown for DIN) is noted. A plain earth-coloured wire that is *not* an earth is a check to review, because anyone working on the loom later will take it for one: give it a tracer or another colour. New wires drawn to an earth start in the earth colour.
 - **A grommet hole more than 80% full.** Leave room for sleeving and a spare wire.
 - **CAN bus wires not in a twisted pair cable.** CAN H and L should be twisted together.
 

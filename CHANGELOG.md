@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.5.0
+
+**Fixes**
+- The build pack, PDF and voltage list no longer take minutes (and can no longer run out of memory)
+  on a big project. Finding the switch positions that run a load now only tries the switches that
+  can reach it: on a 14-sheet vehicle project, fault finding for every load went from about
+  200 seconds to about 3, with the same answers.
+- A whole-number field such as a fuse box's ways or an IC's pins is kept in range when the part is
+  drawn. A file edited by hand or by the Claude add-on with `"8"` or a huge number no longer draws
+  the wrong pins or hangs the app.
+
+**New**
+- Custom components can be switches: give them **Switch positions** in the component builder (or
+  `positions` in the Claude add-on's `define_component`). A key switch drawn as a custom part then
+  works in trace, the live test and fault finding. See *Component builder*.
+- New wires drawn to an earth in a vehicle project start in the standard's earth colour (black for
+  Lucas / Land Rover). A new design check notes earths in another colour, and flags a plain
+  earth-coloured wire that is not an earth.
+
+**Updates**
+- Tauri 2.13 and the MCP SDK 1.32.3.
+
+## 0.4.2
+
+- Dark work area: a title bar button darkens the sheet only, separate from the window theme.
+- Custom components can contain real fuses and relays, so trace, the live test and fuse loads go
+  through them; editing a component keeps wires on renamed pins.
+- Lines in a custom part can be drawn as coloured wires, and pins can have a lead colour.
+- Importing or deleting a component updates the open project too.
+
 ## 0.4.1
 
 - The Mac app is now signed ad hoc. Apple Silicon Macs said the 0.4.0 app "is damaged and can't be

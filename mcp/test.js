@@ -48,6 +48,12 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
     shapes: [{ t: 'rect', x: 10, y: 0, width: 100, h: 80, rx: 4 }, { t: 'text', x: 60, y: 44, text: 'SWITCH PANEL', size: 8, weight: 600 }, { t: 'line', x1: 0, y1: 20, x2: 10, y2: 20 }, { t: 'line', x1: 110, y1: 20, x2: 120, y2: 20 }, { t: 'line', x1: 110, y1: 40, x2: 120, y2: 40 }, { t: 'line', x1: 110, y1: 60, x2: 120, y2: 60 }],
     pins: [{ id: 'B+', x: 0, y: 20, name: 'Feed' }, { id: '1', x: 120, y: 20 }, { id: '2', x: 120, y: 40 }, { id: '3', x: 120, y: 60 }],
   }));
+  // a custom switch with positions works in the live test
+  console.log(await call('define_component', { path: 'test-horns', name: 'Key switch', prefix: 'S', left: [{ id: '5', name: 'Feed' }], right: [{ id: '1', name: 'Run' }, { id: '4', name: 'Start' }],
+    positions: [{ name: 'Off', joins: [] }, { name: 'Run', joins: [['5', '1']] }, { name: 'Start', joins: [['5', '1'], ['5', '4']] }] }));
+  try { await call('define_component', { name: 'Bad key', left: [{ id: '5' }], right: [{ id: '1' }], positions: [{ name: 'Off', joins: [] }, { name: 'On', joins: [['5', '9']] }] }); throw new Error('bad position pin accepted'); } catch (e) { if (!/not a pin/.test(e.message)) throw e; }
+  console.log(await call('add_part', { path: 'test-horns', type: 'c_key_switch', ref: 'S9' }));
+  if (!/S9: \[Off\] \| Run \| Start/.test(await call('test_circuit', { path: 'test-horns' }))) throw new Error('custom switch positions not listed');
   const lib = JSON.parse(fs.readFileSync(path.join(dir, 'library.json'), 'utf8'));
   if (!lib.parts.some((x) => x.id === 'c_switch_panel_3_way')) throw new Error('component not saved to library');
   if (!/c_switch_panel_3_way/.test(await call('list_components', { search: 'switch panel' }))) throw new Error('library component not listed');

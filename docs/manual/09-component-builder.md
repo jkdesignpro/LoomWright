@@ -66,6 +66,21 @@ Text shapes can show fields too: a text of `{legend}` shows each part's own lege
 
 The **Preview** shows the component as it will look on a sheet.
 
+## Switch positions
+
+A component you draw can be a switch, such as a key switch or a multi-position rotary switch. Under **Switch positions**, write one position per line: its name, a colon, then the pins it joins in that position, as pairs separated by commas. The first line is the position it rests in. For example, a key switch with a feed on pin 5:
+
+```
+Off:
+Run: 5-1
+Heat: 5-1, 5-2
+Start: 5-1, 5-4
+```
+
+Then trace, the live test and fault finding treat it like a built-in switch: in the live test, click it to step through its positions, or pick one in the Properties pane. A pair naming a pin the component does not have is shown in a warning and ignored. Leave the box empty if the component is not a switch.
+
+Take the positions from the switch's own documentation or by testing it with a meter: never guess which terminals a position joins.
+
 ## Saving
 
 - **Save to my components** saves the component and closes the builder.
