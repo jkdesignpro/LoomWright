@@ -55,7 +55,7 @@ Start it with **Tools › Live circuit test**, or the **Test** button on the too
 
 ### Operating parts
 
-Click a part on the sheet to move it to its next position, or choose its position under **Controls** in the Properties pane.
+Click a part on the sheet to move it to its next position, or choose its position under **Controls** in the Properties pane. On a project with many switches and fuses, **Controls** shows those of the sheet you are on, and the rest under **Other sheets**: click that to open the list.
 
 **Positions that spring back.** A push button stays pressed only while you hold the mouse button down on it, and springs back when you let go, as the real one does. So does the **Start** position of the ignition switch, a start or stop button, and any position of your own switch marked `(spring)`. Where a switch has several resting positions as well, such as a key switch, a click moves between those, and holding the mouse button down on it goes to the sprung position until you let go. Chosen from **Controls**, a sprung position stays in for a moment and then goes back. To keep one in while you look at the circuit, tick **Hold push buttons and sprung positions in** under **Controls**.
 
@@ -120,7 +120,7 @@ While a timer is running, **Working now** shows the time it has left. **Reset al
 
 ### What would make it run
 
-**Click a load that is not running** and LoomWright works out the fewest changes that would run it, from the positions the parts are in now: which switches to move, which blown fuses to mend. They are listed under **Current** in the Properties pane. **Make these changes** sets them, and lights up the load's current path. A push button or other position that springs back is marked *(springs back)*: it is pressed for a moment and let go, as you would press it, so a circuit that holds itself in (a motor starter, say) stays running and one that does not stops again. Tick **Hold push buttons and sprung positions in** first to keep it pressed.
+**Click a load that is not running** and LoomWright works out the fewest changes that would run it, from the positions the parts are in now: which switches to move, which blown fuses to mend. They are listed at the top of the Properties pane. **Make these changes** sets them, and lights up the load's current path. A push button or other position that springs back is marked *(springs back)*: it is pressed for a moment and let go, as you would press it, so a circuit that holds itself in (a motor starter, say) stays running and one that does not stops again. Tick **Hold push buttons and sprung positions in** first to keep it pressed.
 
 LoomWright tries up to three changes at once. If none of them runs the load, it says so: check that the load has a feed and an earth, or use **Fault finding** for a step-by-step test. If the project has no battery, power supply or other source at all, the live test says that at the top of the pane. A load held off by a timer relay that has run out is named as that.
 

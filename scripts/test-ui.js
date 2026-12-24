@@ -169,6 +169,7 @@ const server = http.createServer((q, r) => {
   const centre = async (k) => { const bb = await page.locator(`#canvas [data-part="${await E((k) => window.__ids[k], k)}"]`).first().boundingBox(); return [bb.x + bb.width / 2, bb.y + bb.height / 2]; };
   await page.mouse.click(...await centre('m'));
   assert.ok(/springs back/.test(await page.locator('#inspector .callout.note').innerText()), 'a stopped motor is told it needs the start button, which springs back');
+  assert.ok(await E(() => { const a = document.querySelector('#test-answer'), c = document.querySelector('#inspector [data-test]'); return !!a && !!c && !!(a.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING); }), 'the answer comes before the list of controls');
   await page.locator('#inspector [data-act="test-why-apply"]').click();
   assert.ok(await on('m'), 'making that change starts the motor');
   assert.ok(await E(() => { const x = window.LoomEditor.liveTest; return !!x.focus && Object.values(x.state).includes(1); }), 'with the start button in and the motor\'s supply path shown');

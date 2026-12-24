@@ -715,6 +715,8 @@
     return !!p && L.behaviour(L.view(project, sh), p).kind === 'relay' && (test.sim.coils || new Set()).has(L.partKey(p));
   }
   const refreshTest = () => { runTest(); render(); inspector.force = true; inspector(); inspector.force = false; };
+  /* Bring the answer to a click (a current path, or what would make a load run) into view in the pane. */
+  const showAnswer = () => { const a = $('#test-answer'); if (a) a.scrollIntoView({ block: 'nearest' }); };
   /* Click a running load or a pulled-in relay in the live test to show the path its current takes; click it
      again to clear. A load that is not running is told what would make it run. */
   function focusLoad(p) {
@@ -725,7 +727,7 @@
     }
     test.why = null;
     test.focus = test.focus && test.focus.partId === p.id ? null : { sheetId, partId: p.id };
-    refreshTest();
+    refreshTest(); showAnswer();
   }
   /* A load that is not running: the fewest switch changes (up to three) that would run it, offered as one
      button, or the part in its way that the app cannot see through. */
@@ -736,7 +738,7 @@
     w = w || { found: false, changes: [], blind: [] };
     test.why = { sheetId, partId: p.id, label: p.label || p.type, found: w.found, changes: w.changes.map((c) => ({ key: c.key, label: c.ref, to: c.to, v: c.value, back: c.back })), blind: w.blind, together: !!w.together };
     test.focus = null;
-    refreshTest();
+    refreshTest(); showAnswer();
   }
   function applyWhy() {
     const w = test.why;
@@ -754,7 +756,7 @@
     }, 1500);
     runTest();
     if (isRunning(w.sheetId, w.partId)) { test.focus = { sheetId: w.sheetId, partId: w.partId }; if (!test.flowSol) runTest(); }
-    render(); inspector.force = true; inspector(); inspector.force = false;
+    render(); inspector.force = true; inspector(); inspector.force = false; showAnswer();
   }
   /* Operate a part in the live test, at the point clicked. A fuse box blows the fuse nearest the click, or
      mends it if that one was blown. A push button, or any position that springs back, stays in only while
@@ -1432,13 +1434,20 @@
     let h = `<div><span class="kicker">${esc(t('Live circuit test'))}</span><h2>${esc(t('Operate the circuit'))}</h2><p class="sub">${esc(t('Supplies are live. Change switches and fuses here or by clicking them on the sheet. Relays and contactors pull in when their coil is powered.'))}</p></div>`;
     if (!test.supply) h += `<div class="callout warn">${esc(t('This project has no supply, so nothing can be live. Add a battery, a power supply or another source and wire the circuit to it.'))}</div>`;
     if (sim.shorts.length) h += `<div class="callout warn">${esc(t('Short circuit'))}: ${esc(sim.shorts.join(', '))} ${esc(t('is connected straight to earth in this state.'))}</div>`;
-    h += sec('Controls', items.length ? items.map((x) => `<label class="fld"><span title="${esc((L.partDef(x.v, x.p.type) || {}).name || '')}">${esc(x.p.label || x.p.type)}</span><select data-test="${esc(x.st.key)}"${x.st.spring ? ` data-spring="${esc(JSON.stringify(x.st.spring))}"` : ''}>${x.st.states.map((s, i) => `<option value="${i}"${i === x.cur ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>`).join('') + (items.some((x) => x.st.spring) ? `<label class="fld check"><input type="checkbox" data-testhold${test.holdIn ? ' checked' : ''}><span>${esc(t('Hold push buttons and sprung positions in (no spring back)'))}</span></label>` : '') : `<p class="muted" style="margin:0">${esc(t('No switches, fuses or relays to operate.'))}</p>`);
+    // the answer to the last click comes first: on a big project the list of controls is long
+    const answer = test.focus ? `<p style="margin:0">${esc(t('Showing the current path of'))} <b>${esc(lab(test.focus.partId))}</b>: ${esc(t('its feed, its earth and the switches and relays that make it run.'))}</p><div class="row-btns"><button class="btn" data-act="test-unfocus">${esc(t('Clear path'))}</button></div>` : whyHTML();
+    if (answer) h += `<div class="sec" id="test-answer">${answer}</div>`;
+    // the controls of this sheet first; on a big project the rest fold away
+    const here = new Set(); doc.parts.forEach((p) => { const st = L.partStates(doc, p); if (st) here.add(st.key); });
+    const row = (x) => `<label class="fld"><span title="${esc((L.partDef(x.v, x.p.type) || {}).name || '')}">${esc(x.p.label || x.p.type)}</span><select data-test="${esc(x.st.key)}"${x.st.spring ? ` data-spring="${esc(JSON.stringify(x.st.spring))}"` : ''}>${x.st.states.map((s, i) => `<option value="${i}"${i === x.cur ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>`;
+    const mine = items.filter((x) => here.has(x.st.key)), rest = items.filter((x) => !here.has(x.st.key)), fold = items.length > 12 && mine.length && rest.length;
+    h += sec('Controls', items.length ? (fold ? mine.map(row).join('') + `<details data-testmore${test.more ? ' open' : ''}><summary>${esc(t('Other sheets'))} (${rest.length})</summary>${rest.map(row).join('')}</details>` : items.map(row).join('')) + (items.some((x) => x.st.spring) ? `<label class="fld check"><input type="checkbox" data-testhold${test.holdIn ? ' checked' : ''}><span>${esc(t('Hold push buttons and sprung positions in (no spring back)'))}</span></label>` : '') : `<p class="muted" style="margin:0">${esc(t('No switches, fuses or relays to operate.'))}</p>`);
     const relays = [...sim.relays].map((k) => k.split('|').pop()), loads = [], named = new Set();
     // what is running, by name: each one a link that shows its current path
     project.sheets.forEach((s) => s.parts.forEach((p) => { const n = p.label || p.type; if (sim.loads.has(p.id) && !named.has(n)) { named.add(n); loads.push({ id: p.id, sheetId: s.id, name: n }); } }));
     h += sec('Working now', `<div class="kv"><span>${esc(t('Loads on'))}</span><b>${loads.length}</b><span>${esc(t('Relays pulled in'))}</span><b>${relays.length}</b><span>${esc(t('Live wires'))}</span><b>${sim.wires.size}</b></div>${loads.length ? `<div class="mono" style="font-size:11.5px">${loads.map((x) => `<button class="linkbtn" data-goto-part="${x.id}" data-goto-sheet="${x.sheetId}" data-focus-part="${x.id}">${esc(x.name)}</button>`).join(', ')}</div>` : ''}${test.blink ? `<p class="muted" style="margin:4px 0 0;font-size:11.5px">${esc(t('A flasher is working: the figures here are for the on beat.'))}</p>` : ''}${test.hasTimers ? `<div id="test-timers" class="mono" style="font-size:11.5px;margin-top:4px">${esc(timerText())}</div>` : ''}`);
     h += sec('Current', `<label class="fld check"><input type="checkbox" data-testflow${test.flow ? ' checked' : ''}><span>${esc(t('Show current flow (moving dashes, faster for more amps)'))}</span></label>
-      ${test.focus ? `<p style="margin:0">${esc(t('Showing the current path of'))} <b>${esc(lab(test.focus.partId))}</b>: ${esc(t('its feed, its earth and the switches and relays that make it run.'))}</p><div class="row-btns"><button class="btn" data-act="test-unfocus">${esc(t('Clear path'))}</button></div>` : `<p class="muted" style="margin:0;font-size:11.5px">${esc(t('Click a running load on the sheet, or in the list below, to light up the path its current takes. Click one that is not running to see what would make it run.'))}</p>`}${whyHTML()}`);
+      <p class="muted" style="margin:0;font-size:11.5px">${esc(t('Click a running load on the sheet, or its name in this pane, to light up the path its current takes. Click one that is not running to see what would make it run.'))}</p>`);
     h += `<div class="row-btns"><button class="btn" data-act="test-reset">${esc(t('Reset all'))}</button><button class="btn primary" data-act="test-off">${esc(t('Stop test'))}</button></div>`;
     const sol = test.sol;
     if (sol) {
@@ -1633,6 +1642,8 @@
     if (e.target.tagName === 'SELECT' || e.target.type === 'checkbox' || /^prop:|^all:|^harness$|^circuit$|^gauge$|^data:/.test(f)) { inspector.force = true; inspector(); inspector.force = false; }
   });
   insp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input')) e.target.blur(); });
+  // the live test's "Other sheets" list stays open or shut while the pane is redrawn
+  insp.addEventListener('toggle', (e) => { if (test && e.target.dataset && e.target.dataset.testmore != null) test.more = e.target.open; }, true);
   function addHarness(name) { name = String(name || '').trim(); if (name && !project.harnesses.includes(name)) project.harnesses.push(name); }
   function applyField(el, live) {
     const f = el.dataset.field, v = el.type === 'checkbox' ? el.checked : el.value;
@@ -1686,7 +1697,7 @@
     if (gp && test && gp.dataset.focusPart) {
       if (gp.dataset.gotoSheet !== sheetId) goSheet(gp.dataset.gotoSheet);
       test.focus = { sheetId: gp.dataset.gotoSheet, partId: gp.dataset.focusPart }; test.why = null;
-      refreshTest(); return;
+      refreshTest(); showAnswer(); return;
     }
     if (gp) { goSheet(gp.dataset.gotoSheet); select([gp.dataset.gotoPart]); centreOnSelection(); return; }
     const g = e.target.closest('[data-goto]');

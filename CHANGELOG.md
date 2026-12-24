@@ -51,6 +51,9 @@
   names the likeliest.
 - The live test says when a project has no supply at all, lists what is running as links to each
   current path, and leaves out the volts and amps tables where it has none to show (mains projects).
+- In the live test the answer to a click (a current path, or what would make a load run) is now at
+  the top of the Properties pane, and on a big project the controls of the sheet you are on come
+  first, with those of other sheets folded under *Other sheets*.
 - Switch positions can be written as a run of pins (`5-1-3`) and with semicolons; a control module's
   *Switch positions* field points out a pin that does not exist.
 - Ratings written as `400mA` or `1.2kW` are read as that, and resistor values as `R47`.

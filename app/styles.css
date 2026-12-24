@@ -560,3 +560,7 @@ html.work-dark :is(#canvas, #b-svg) [stroke="#9aa3ab"] { stroke: #5d646b; }
 .lw-flow { animation: lw-flow 1s linear infinite; }
 @keyframes lw-flow { to { stroke-dashoffset: -20; } }
 @media (prefers-reduced-motion: reduce) { .lw-flow { animation: none; } }
+
+/* live test: the controls of other sheets, folded away on a big project */
+#inspector details[data-testmore] > summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 4px 0; user-select: none; }
+#inspector details[data-testmore][open] > summary { margin-bottom: 4px; }
