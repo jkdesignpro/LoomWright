@@ -91,12 +91,13 @@
   function autosave() {
     stash();
     const pack = (tb) => ({ doc: tb.project, sheetId: tb.sheetId, file: { path: tb.file.path, name: tb.file.name }, dirty: tb.dirty });
-    const text = JSON.stringify({ tabs: tabs.map(pack), active, at: Date.now() });
+    const at = Date.now(), text = JSON.stringify({ tabs: tabs.map(pack), active, at });
     let kept = true;
     try { localStorage.setItem(AUTOSAVE, text); }
     catch (e) {
+      // too big for the web view's storage: keep the tab being worked on, marked as only part of the set
       kept = false;
-      try { localStorage.setItem(AUTOSAVE, JSON.stringify({ tabs: [pack(tabs[active])], active: 0, at: Date.now() })); } catch (e2) { /* storage full or unavailable */ }
+      try { localStorage.setItem(AUTOSAVE, JSON.stringify({ tabs: [pack(tabs[active])], active: 0, at, partial: true })); } catch (e2) { /* storage full or unavailable */ }
     }
     // the desktop app also keeps the whole set as a file, a moment after the last change
     if (PF.canBackup) {
@@ -179,13 +180,14 @@
     const o = { mode: 'edit', selWires: sel.wires, activePin: draft ? draft.from.part + '|' + draft.from.pin : null };
     if (trace) { o.hl = trace.wires; o.hlParts = trace.parts; }
     if (test) {
-      o.sim = test.sim.wires; o.simLoads = test.sim.loads;
+      const shown = testShown();
+      o.sim = shown.wires; o.simLoads = shown.loads;
       o.states = new Map();
-      doc.parts.forEach((p) => { const st = L.partStates(doc, p); if (st) { const v = st.follows ? (L.coilOn(test.sim.relays, st.follows) ? 1 : 0) : test.state[st.key] != null ? test.state[st.key] : st.def; o.states.set(p.id, st.states[v]); } });
-      const fs = test.flowSol;
-      if (fs && test.flow) {
+      doc.parts.forEach((p) => { const st = L.partStates(doc, p); if (st) { const v = st.follows ? (L.coilOn(shown.relays, st.follows) ? 1 : 0) : test.state[st.key] != null ? test.state[st.key] : st.def; o.states.set(p.id, st.states[v]); } });
+      const fs = test.flowSol, ff = shown === test.sim ? fs : test.blinkFlow;
+      if (ff && test.flow) {
         o.flow = new Map();
-        fs.wires.forEach((w) => { if (w.sheetId === sheetId && Math.abs(w.current) > 0.002) o.flow.set(w.id, { dir: w.dir, amps: Math.abs(w.current) }); });
+        ff.wires.forEach((w) => { if (w.sheetId === sheetId && Math.abs(w.current) > 0.002) o.flow.set(w.id, { dir: w.dir, amps: Math.abs(w.current) }); });
       }
       if (fs && test.focus) {
         const path = L.currentPath(fs, test.focus.sheetId, test.focus.partId);
@@ -193,7 +195,13 @@
       }
       if (test.sol) {
         o.badges = new Map();
-        doc.parts.forEach((p) => { const l = test.sol.load(sheetId, p.id); if (l && l.running && l.volts != null) o.badges.set(p.id, { text: `${l.volts.toFixed(1)} V · ${l.amps.toFixed(1)} A`, level: l.status }); });
+        doc.parts.forEach((p) => { const l = test.sol.load(sheetId, p.id); if (l && l.running && l.volts != null && shown.loads.has(p.id)) o.badges.set(p.id, { text: `${l.volts.toFixed(1)} V · ${l.amps.toFixed(1)} A`, level: l.status }); });
+        // a fuse carrying more than 80% of its rating says so on the sheet; in a fuse box, the worst way
+        test.sol.fuses.forEach((f) => {
+          if (f.sheetId !== sheetId || (f.status !== 'over' && f.status !== 'high')) return;
+          const had = o.badges.get(f.part);
+          if (!had || (had.fuse && f.pct > had.fuse)) o.badges.set(f.part, { text: `${f.ref}: ${f.amps.toFixed(1)} A / ${f.rating} A`, level: f.status === 'over' ? 'low' : 'check', fuse: f.pct });
+        });
       }
     }
     return o;
@@ -618,7 +626,13 @@
   function startTest() {
     if (test) return;
     draft = null; svg.classList.remove('wiring'); trace = null;
-    test = { state: {}, sim: null, sol: null, flowSol: null, focus: null, flow: localStorage.getItem('loomwright.flow') === '1', timers: new Map(), timedOut: new Set(), blinkOff: null, phase: false };
+    test = { state: {}, sim: null, sol: null, flowSol: null, blink: null, phase: false, focus: null, why: null, flow: localStorage.getItem('loomwright.flow') === '1',
+      timers: new Map(), off: new Set(), hold: new Set(), timerSig: '/', left: null, prevCoils: new Set(), flashers: [], hasTimers: false };
+    L.views(project).forEach((v) => v.parts.forEach((p) => {
+      const b = L.behaviour(v, p);
+      if (b.timer) test.hasTimers = true;
+      if (b.flasher && !test.flashers.some((f) => f.key === L.partKey(p))) test.flashers.push({ key: L.partKey(p), def: b.def || 0 });
+    }));
     runTest();
     test.tick = setInterval(testTick, 400);
     document.body.classList.add('testing');
@@ -635,59 +649,115 @@
     $$('[data-cmd="test"]').forEach((b) => b.classList.remove('on'));
     if (!quiet) { refreshAll(); setHint(); }
   }
-  function setTestState(key, v) { test.state[key] = v; runTest(); render(); inspector.force = true; inspector(); inspector.force = false; }
+  function setTestState(key, v) { test.state[key] = v; test.why = null; refreshTest(); }
   /* Connections first (what is live), then the solver for volts and amps. A solver problem never stops the test. */
-  /* The switch states as the circuit sees them: flashers in their off half-beat count as open. */
-  function liveState() {
-    const st = { ...test.state };
-    if (test.blinkOff) test.blinkOff.forEach((k) => { st[k] = 0; });
-    return st;
-  }
-  const parseDelay = (v) => { const m = /([\d.]+)\s*(ms|s|sec|m|min)?/i.exec(String(v || '')); if (!m) return 30000; const n = parseFloat(m[1]), u = (m[2] || 's').toLowerCase(); return n * (u === 'ms' ? 1 : u === 'm' || u === 'min' ? 60000 : 1000); };
-  /* Time in the live test: flashers flash, and a timer relay drops out once its delay has run with its coil powered
-     (switch the coil off and on again to restart it). Redrawn only when something changes. */
+  /* Time in the live test. Flashers flash: the steady result (test.sim, test.sol) is worked out with them
+     closed, and test.blink is the same circuit with them open, shown on every other beat. Only flashers that
+     switch something are flashed, so an idle one costs nothing. Timer relays follow their delay
+     (L.timerStep). The sheet is redrawn only when something changes. */
   function testTick() {
     if (!test || !test.sim) return;
-    const now = Date.now(), coils = test.sim.coils || new Set(), live = test.sim.wires;
     let changed = false;
-    const flashers = [], timers = [];
-    project.sheets.forEach((sh) => {
-      const v = L.view(project, sh);
-      sh.parts.forEach((p) => {
-        if (p.type === 'flasher') {
-          const k = L.partKey(p), on = (test.state[k] != null ? test.state[k] : 1) === 1;
-          if (on && sh.wires.some((w) => (w.from.part === p.id || w.to.part === p.id) && live.has(w.id))) flashers.push(k);
-        }
-        if (p.type === 'timer_relay') timers.push({ key: L.partKey(p), ms: parseDelay(L.resolved(v, p).props.delay) });
-      });
-    });
-    if (flashers.length) { test.phase = !test.phase; test.blinkOff = test.phase ? new Set(flashers) : null; changed = true; }
-    else if (test.blinkOff) { test.blinkOff = null; changed = true; }
-    timers.forEach(({ key, ms }) => {
-      if (coils.has(key)) {
-        if (!test.timers.has(key)) test.timers.set(key, now);
-        else if (now - test.timers.get(key) >= ms && !test.timedOut.has(key)) { test.timedOut.add(key); changed = true; toast(`${key.split('|').pop()} ${t('timer has run out')}`); }
-      } else if (test.timers.has(key)) { test.timers.delete(key); if (test.timedOut.delete(key)) changed = true; }
-    });
-    if (changed) { runTest(); render(); }
+    if (test.hasTimers) {
+      const coils = test.sim.coils || new Set(), tm = L.timerStep(project, test.timers, coils, Date.now());
+      const sig = [...tm.off].sort().join() + '/' + [...tm.hold].sort().join();
+      // a timer that has just finished on its own (not because its trigger changed) is announced
+      if (test.left) test.left.forEach((ms, k) => { if (!tm.left.has(k) && coils.has(k) === test.prevCoils.has(k)) toast(`${k.split('|').pop()}: ${t('the timer has finished')}`); });
+      test.left = tm.left; test.prevCoils = new Set(coils);
+      if (sig !== test.timerSig) {
+        test.timerSig = sig; test.off = tm.off; test.hold = tm.hold; test.why = null;
+        runTest(); changed = true;
+        inspector.force = true; inspector(); inspector.force = false;
+      }
+      const el = $('#test-timers');
+      if (el) el.textContent = timerText();
+    }
+    if (test.blink) { test.phase = !test.phase; changed = true; }
+    else if (test.phase) { test.phase = false; changed = true; }
+    if (changed) render();
+  }
+  function timerText() {
+    if (!test.left || !test.left.size) return '';
+    return t('Timers running') + ': ' + [...test.left].map(([k, ms]) => `${k.split('|').pop()} ${ms >= 90000 ? (ms / 60000).toFixed(1) + ' min' : Math.ceil(ms / 1000) + ' s'}`).join(', ');
   }
   function runTest() {
-    const st = liveState();
-    test.sim = L.simulate(project, st, { relays: test.sim && test.sim.relays, off: test.timedOut });
-    try { test.sol = L.solveCircuit ? L.solveCircuit(project, st, { battery: test.battery, relays: test.sim.relays, off: test.timedOut }) : null; } catch (e) { test.sol = null; console.warn('circuit solver', e); }
+    const st = test.state, hold = { off: test.off, hold: test.hold };
+    test.sim = L.simulate(project, st, { relays: test.sim && test.sim.relays, ...hold });
+    try { test.sol = L.solveCircuit ? L.solveCircuit(project, st, { battery: test.battery, relays: test.sim.relays, ...hold }) : null; } catch (e) { test.sol = null; console.warn('circuit solver', e); }
     // for current flow and paths, loads without a rating are given a small nominal current so their wires show
     test.flowSol = null;
     if ((test.flow || test.focus) && test.sol) {
       if (!test.sol.loads.some((x) => x.running && x.status === 'no rating')) test.flowSol = test.sol;
-      else try { test.flowSol = L.solveCircuit(project, st, { battery: test.battery, relays: test.sim.relays, off: test.timedOut, assumeUnrated: 0.1 }); } catch (e) { test.flowSol = null; }
+      else try { test.flowSol = L.solveCircuit(project, st, { battery: test.battery, relays: test.sim.relays, ...hold, assumeUnrated: 0.1 }); } catch (e) { test.flowSol = null; }
     }
-    if (test.focus && !test.sim.loads.has(test.focus.partId)) test.focus = null;
+    // the off beat of the flashers that are switched on, kept only if it changes anything
+    test.blink = null;
+    const fl = test.flashers.filter((f) => (st[f.key] != null ? st[f.key] : f.def) === 1);
+    if (fl.length) {
+      const open = { ...st };
+      fl.forEach((f) => { open[f.key] = 0; });
+      const off = L.simulate(project, open, { relays: test.sim.relays, ...hold });
+      if (off.loads.size !== test.sim.loads.size || off.relays.size !== test.sim.relays.size || [...test.sim.loads].some((id) => !off.loads.has(id))) {
+        test.blink = off; test.blinkFlow = null;
+        if (test.flow) try { test.blinkFlow = L.solveCircuit(project, open, { battery: test.battery, relays: off.relays, ...hold, assumeUnrated: 0.1 }); } catch (e) { /* no flow on the off beat */ }
+      }
+    }
+    if (!test.blink) test.phase = false;
+    if (test.focus && !isRunning(test.focus.sheetId, test.focus.partId)) test.focus = null;
   }
-  /* Click a running load in the live test to show the path its current takes; click it again to clear. */
+  /* What is on the sheet right now: the steady result, or the flashers' off beat. */
+  const testShown = () => (test.phase && test.blink ? test.blink : test.sim);
+  /* Is this load running, or this relay's coil powered, in the steady state? */
+  function isRunning(sid, partId) {
+    if (test.sim.loads.has(partId)) return true;
+    const sh = project.sheets.find((x) => x.id === sid), p = sh && sh.parts.find((x) => x.id === partId);
+    return !!p && L.behaviour(L.view(project, sh), p).kind === 'relay' && (test.sim.coils || new Set()).has(L.partKey(p));
+  }
+  const refreshTest = () => { runTest(); render(); inspector.force = true; inspector(); inspector.force = false; };
+  /* Click a running load or a pulled-in relay in the live test to show the path its current takes; click it
+     again to clear. A load that is not running is told what would make it run. */
   function focusLoad(p) {
-    if (!test.sim.loads.has(p.id)) { toast(t('That part is not running in this state, so it has no current path.')); return; }
+    if (!isRunning(sheetId, p.id)) {
+      if (L.behaviour(doc, p).kind === 'relay') toast(t('The coil of that relay is not powered in this state, so it has no current path.'));
+      else whyNot(p);
+      return;
+    }
+    test.why = null;
     test.focus = test.focus && test.focus.partId === p.id ? null : { sheetId, partId: p.id };
-    runTest(); render(); inspector.force = true; inspector(); inspector.force = false;
+    refreshTest();
+  }
+  /* A load that is not running: the fewest switch changes (up to three) that would run it, offered as one button. */
+  function whyNot(p) {
+    const target = L.buildNet(project, { switches: 'open', relays: 'open', protect: false }).inv.find((it) => it.sheet.id === sheetId && it.p.id === p.id);
+    let found = null;
+    if (target) { try { found = L.poweringState(project, target, { state: test.state, limit: 600 }); } catch (e) { console.warn(e); } }
+    const changes = [];
+    if (found) {
+      const seen = new Set();
+      L.views(project).forEach((v) => v.parts.forEach((q) => {
+        const st = L.partStates(v, q);
+        if (!st || st.follows || seen.has(st.key) || found[st.key] == null) return;
+        seen.add(st.key);
+        const cur = test.state[st.key] != null ? test.state[st.key] : st.def;
+        if (found[st.key] !== cur) changes.push({ key: st.key, label: q.label || q.type, to: st.states[found[st.key]], v: found[st.key] });
+      }));
+    }
+    // nothing runs it: say so if that is because of a part the app cannot see through
+    let blind = [];
+    if (!found && target) { try { blind = L.blindParts(project, target); } catch (e) { console.warn(e); } }
+    if (blind.some((x) => x.custom)) blind = blind.filter((x) => x.custom);
+    test.why = { sheetId, partId: p.id, label: p.label || p.type, found: !!found, changes, blind };
+    test.focus = null;
+    refreshTest();
+  }
+  function applyWhy() {
+    const w = test.why;
+    if (!w) return;
+    w.changes.forEach((c) => { test.state[c.key] = c.v; });
+    test.why = null;
+    runTest();
+    if (isRunning(w.sheetId, w.partId)) { test.focus = { sheetId: w.sheetId, partId: w.partId }; if (!test.flowSol) runTest(); }
+    render(); inspector.force = true; inspector(); inspector.force = false;
   }
   function operate(p) {
     const st = L.partStates(doc, p);
@@ -1297,6 +1367,22 @@
     });
     return h + '</div>';
   }
+  /* What the live test found for a load that was clicked while not running. */
+  function whyHTML() {
+    const w = test.why;
+    if (!w) return '';
+    const name = `<b>${esc(w.label)}</b>`;
+    if (!w.found && w.blind.length) {
+      const names = w.blind.map((x) => `<button class="linkbtn" data-goto-part="${x.part}" data-goto-sheet="${x.sheetId}"><b>${esc(x.ref)}</b></button>`).join(` ${esc(t('or'))} `);
+      const why = w.blind[0].custom
+        ? t(w.blind.length === 1 ? 'passed power. That is a custom component with no switch positions, so LoomWright cannot tell when it does. If it is a switch, give it its positions in the component builder.' : 'passed power. Those are custom components with no switch positions, so LoomWright cannot tell when they do. If they are switches, give them their positions in the component builder.')
+        : t(w.blind.length === 1 ? 'passed power. That is a control module, and LoomWright does not look inside one.' : 'passed power. Those are control modules, and LoomWright does not look inside one.');
+      return `<div class="callout warn">${name} ${esc(t('is not running, and no setting of the switches makes it run. It would run if'))} ${names} ${esc(why)}</div><div class="row-btns"><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
+    }
+    if (!w.found) return `<div class="callout warn">${name} ${esc(t('is not running, and no setting of up to three switches makes it run. Check that it has a feed and an earth.'))}</div><div class="row-btns"><button class="btn" data-act="test-why-fault">${esc(t('Fault finding'))}</button><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
+    if (!w.changes.length) return `<div class="callout note">${name} ${esc(t('is not running although its switches are set for it. A timer relay in its circuit is holding it off.'))}</div><div class="row-btns"><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
+    return `<div class="callout note">${name} ${esc(t('is not running. It would run with:'))}<ul style="margin:4px 0 0;padding-left:18px">${w.changes.map((c) => `<li>${esc(c.label)}: <b>${esc(c.to)}</b></li>`).join('')}</ul></div><div class="row-btns"><button class="btn primary" data-act="test-why-apply">${esc(t(w.changes.length === 1 ? 'Make this change' : 'Make these changes'))}</button><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
+  }
   function testPanel() {
     const sim = test.sim, items = [];
     const seen = new Set();
@@ -1310,9 +1396,9 @@
     if (sim.shorts.length) h += `<div class="callout warn">${esc(t('Short circuit'))}: ${esc(sim.shorts.join(', '))} ${esc(t('is connected straight to earth in this state.'))}</div>`;
     h += sec('Controls', items.length ? items.map((x) => `<label class="fld"><span title="${esc((L.partDef(x.v, x.p.type) || {}).name || '')}">${esc(x.p.label || x.p.type)}</span><select data-test="${esc(x.st.key)}">${x.st.states.map((s, i) => `<option value="${i}"${i === x.cur ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>`).join('') : `<p class="muted" style="margin:0">${esc(t('No switches, fuses or relays to operate.'))}</p>`);
     const loads = [...sim.loads].map(lab), relays = [...sim.relays].map((k) => k.split('|').pop());
-    h += sec('Working now', `<div class="kv"><span>${esc(t('Loads on'))}</span><b>${loads.length}</b><span>${esc(t('Relays pulled in'))}</span><b>${relays.length}</b><span>${esc(t('Live wires'))}</span><b>${sim.wires.size}</b></div>${loads.length ? `<div class="mono" style="font-size:11.5px">${esc([...new Set(loads)].join(', '))}</div>` : ''}`);
+    h += sec('Working now', `<div class="kv"><span>${esc(t('Loads on'))}</span><b>${loads.length}</b><span>${esc(t('Relays pulled in'))}</span><b>${relays.length}</b><span>${esc(t('Live wires'))}</span><b>${sim.wires.size}</b></div>${loads.length ? `<div class="mono" style="font-size:11.5px">${esc([...new Set(loads)].join(', '))}</div>` : ''}${test.blink ? `<p class="muted" style="margin:4px 0 0;font-size:11.5px">${esc(t('A flasher is working: the figures here are for the on beat.'))}</p>` : ''}${test.hasTimers ? `<div id="test-timers" class="mono" style="font-size:11.5px;margin-top:4px">${esc(timerText())}</div>` : ''}`);
     h += sec('Current', `<label class="fld check"><input type="checkbox" data-testflow${test.flow ? ' checked' : ''}><span>${esc(t('Show current flow (moving dashes, faster for more amps)'))}</span></label>
-      ${test.focus ? `<p style="margin:0">${esc(t('Showing the current path of'))} <b>${esc(lab(test.focus.partId))}</b>: ${esc(t('its feed, its earth and the switches and relays that make it run.'))}</p><div class="row-btns"><button class="btn" data-act="test-unfocus">${esc(t('Clear path'))}</button></div>` : `<p class="muted" style="margin:0;font-size:11.5px">${esc(t('Click a running load on the sheet, or in the list below, to light up the path its current takes.'))}</p>`}`);
+      ${test.focus ? `<p style="margin:0">${esc(t('Showing the current path of'))} <b>${esc(lab(test.focus.partId))}</b>: ${esc(t('its feed, its earth and the switches and relays that make it run.'))}</p><div class="row-btns"><button class="btn" data-act="test-unfocus">${esc(t('Clear path'))}</button></div>` : `<p class="muted" style="margin:0;font-size:11.5px">${esc(t('Click a running load on the sheet, or in the list below, to light up the path its current takes. Click one that is not running to see what would make it run.'))}</p>`}${whyHTML()}`);
     h += `<div class="row-btns"><button class="btn" data-act="test-reset">${esc(t('Reset all'))}</button><button class="btn primary" data-act="test-off">${esc(t('Stop test'))}</button></div>`;
     const sol = test.sol;
     if (sol) {
@@ -1472,7 +1558,7 @@
   insp.addEventListener('change', (e) => {
     if (e.target.dataset.test != null) { setTestState(e.target.dataset.test, +e.target.value); return; }
     if (e.target.dataset.testflow != null) { test.flow = e.target.checked; try { localStorage.setItem('loomwright.flow', test.flow ? '1' : '0'); } catch (err) { /* storage unavailable */ } runTest(); render(); return; }
-    if (e.target.dataset.testbat != null) { test.battery = parseFloat(e.target.value) || null; runTest(); render(); inspector.force = true; inspector(); inspector.force = false; return; }
+    if (e.target.dataset.testbat != null) { test.battery = parseFloat(e.target.value) || null; refreshTest(); return; }
     if (!e.target.matches('[data-field]')) return;
     if (snapBefore == null) snapBefore = snapshot();
     applyField(e.target, false);
@@ -1537,8 +1623,8 @@
     const gp = e.target.closest('[data-goto-part]');
     if (gp && test && gp.dataset.focusPart) {
       if (gp.dataset.gotoSheet !== sheetId) goSheet(gp.dataset.gotoSheet);
-      test.focus = { sheetId: gp.dataset.gotoSheet, partId: gp.dataset.focusPart };
-      runTest(); render(); inspector.force = true; inspector(); inspector.force = false; return;
+      test.focus = { sheetId: gp.dataset.gotoSheet, partId: gp.dataset.focusPart }; test.why = null;
+      refreshTest(); return;
     }
     if (gp) { goSheet(gp.dataset.gotoSheet); select([gp.dataset.gotoPart]); centreOnSelection(); return; }
     const g = e.target.closest('[data-goto]');
@@ -1572,8 +1658,11 @@
     else if (act === 'trace-off') clearTrace();
     else if (act === 'fault-part') faultModal(only('part').id);
     else if (act === 'test-off') endTest();
-    else if (act === 'test-unfocus') { test.focus = null; runTest(); render(); inspector.force = true; inspector(); inspector.force = false; }
-    else if (act === 'test-reset') { test.state = {}; test.sim = null; test.timers.clear(); test.timedOut.clear(); test.blinkOff = null; setTestState('__', 0); delete test.state.__; }
+    else if (act === 'test-unfocus') { test.focus = null; refreshTest(); }
+    else if (act === 'test-why-apply') applyWhy();
+    else if (act === 'test-why-clear') { test.why = null; inspector.force = true; inspector(); inspector.force = false; }
+    else if (act === 'test-why-fault') { const id = test.why.partId; if (test.why.sheetId !== sheetId) goSheet(test.why.sheetId); faultModal(id); }
+    else if (act === 'test-reset') { test.state = {}; test.sim = null; test.timers.clear(); test.off = new Set(); test.hold = new Set(); test.timerSig = '/'; test.left = null; test.focus = null; test.why = null; refreshTest(); }
   });
 
   /* ---------------- Lists and reports ---------------- */
@@ -1788,6 +1877,7 @@
     buildLibrary(); refreshAll(); typeUI(); setHint(); updateTitle(); checkDisclaimer();
     if (!o.keepView) requestAnimationFrame(fit);
     if (file.path && PF.canWatch) { const fl = file; PF.mtime(fl.path).then((m) => { fl.mtime = m; }).catch(() => {}); }
+    if (!o.restored) noteRecent(file);
   }
   async function openFile() {
     try {
@@ -1799,6 +1889,37 @@
       markClean(); autosave();
       toast(`${t('Opened')} ${r.name}`);
     } catch (e) { showMessage(t('Could not open that file'), `<p>${esc(e.message || e)}</p><p class="muted">${esc(t('LoomWright opens .loom and .json files saved by LoomWright or the Claude add-on. To bring in other formats, use File, Import.'))}</p>`); }
+  }
+  /* Recently opened and saved files (desktop app, where files have a path), newest first. */
+  const RECENT = 'loomwright.recent';
+  function recentFiles() { try { const a = JSON.parse(localStorage.getItem(RECENT) || '[]'); return Array.isArray(a) ? a.filter((x) => x && x.path) : []; } catch (e) { return []; } }
+  function noteRecent(f, drop) {
+    if (!f || !f.path) return;
+    const list = recentFiles().filter((x) => x.path !== f.path);
+    if (!drop) list.unshift({ path: f.path, name: f.name || f.path.split(/[\\/]/).pop(), at: Date.now() });
+    try { localStorage.setItem(RECENT, JSON.stringify(list.slice(0, 12))); } catch (e) { /* storage unavailable */ }
+  }
+  function recentModal() {
+    const list = recentFiles();
+    if (!list.length) { showMessage(t('Open recent'), `<p>${esc(t(PF.kind === 'desktop' ? 'No recent files yet. Files you open or save are listed here.' : 'Recent files are listed in the desktop app, where files are opened from a folder.'))}</p>`); return; }
+    showModal(t('Open recent'), `<div class="recent-list">${list.map((x, i) => `<button type="button" data-recent="${i}"><b>${esc(x.name)}</b><span class="muted">${esc(x.path)}</span></button>`).join('')}</div>
+      <div class="row-btns"><button class="btn" id="recent-clear">${esc(t('Clear list'))}</button><button class="btn" data-close>${esc(t('Cancel'))}</button></div>`);
+    $('#recent-clear').onclick = () => { try { localStorage.removeItem(RECENT); } catch (e) { /* storage unavailable */ } closeModal(); };
+    $$('[data-recent]').forEach((b) => { b.onclick = async () => {
+      const x = list[+b.dataset.recent];
+      closeModal();
+      const at = tabs.findIndex((tb, i) => (i === active ? file.path : tb.file.path) === x.path);
+      if (at >= 0) { if (at !== active) activate(at); return; }
+      try {
+        const text = await PF.readFile(x.path);
+        loadDoc(JSON.parse(text), { path: x.path, name: x.name }, null, !pristine());
+        markClean(); autosave();
+        toast(`${t('Opened')} ${x.name}`);
+      } catch (e) {
+        noteRecent(x, true);
+        showMessage(t('Could not open that file'), `<p>${esc(x.path)}</p><p class="muted">${esc(t('It may have been moved, renamed or deleted. It has been taken off the list.'))}</p>`);
+      }
+    }; });
   }
   /* A file handed to us from outside: double-clicked, passed on the command line, or dropped on the window. */
   function openIncoming(o, say) {
@@ -1828,7 +1949,7 @@
     try {
       const r = await PF.saveDiagram(serialise(), path, slug(project.title) + '.loom');
       if (!r) return;
-      if (r.path) { file.path = r.path; file.name = r.name; if (PF.canWatch) file.mtime = await PF.mtime(r.path); }
+      if (r.path) { file.path = r.path; file.name = r.name; noteRecent(file); if (PF.canWatch) file.mtime = await PF.mtime(r.path); }
       else file.name = r.name;
       markClean(); autosave();
       savePoint('Saved');
@@ -2575,6 +2696,7 @@
   const COMMANDS = {
     new: { label: 'New project', run: newProject },
     open: { label: 'Open…', key: 'Ctrl+O', run: openFile },
+    'open-recent': { label: 'Open recent…', run: recentModal },
     sample: { label: 'Open example project', run: openSample },
     'close-tab': { label: 'Close project', run: () => closeTab(active) },
     save: { label: 'Save', key: 'Ctrl+S', run: save },
@@ -2699,7 +2821,7 @@
     about: { label: 'About LoomWright', run: aboutModal },
   };
   const MENUS = [
-    ['File', ['new', 'open', 'sample', 'close-tab', '-', 'save', 'saveas', '-', 'print', 'print-pack', 'print-labels', '-', 'import-csv', 'import-wireviz', 'import-kicad', 'import-lengths', '-', 'export-pdf', 'export-svg', 'export-png', 'export-dxf', 'export-wireviz', 'export-share']],
+    ['File', ['new', 'open', 'open-recent', 'sample', 'close-tab', '-', 'save', 'saveas', '-', 'print', 'print-pack', 'print-labels', '-', 'import-csv', 'import-wireviz', 'import-kicad', 'import-lengths', '-', 'export-pdf', 'export-svg', 'export-png', 'export-dxf', 'export-wireviz', 'export-share']],
     ['Edit', ['undo', 'redo', '-', 'cut', 'copy', 'paste', 'dup', 'delete', '-', 'select-all', 'find', 'replace', 'renumber', '-', 'block-save']],
     ['View', ['pane-parts', 'pane-project', 'pane-history', 'pane-props', 'tables', '-', 'zoom-in', 'zoom-out', 'fit', '-', 'junctions', 'xrefs', 'bw', '-', 'theme', 'workdark', 'language']],
     ['Arrange', ['rotate', 'flip', '-', 'align-left', 'align-centre', 'align-right', 'align-top', 'align-middle', 'align-bottom', '-', 'dist-h', 'dist-v', '-', 'tidy']],
@@ -2797,6 +2919,7 @@
     get doc() { return doc; },
     get project() { return project; },
     get sheetId() { return sheetId; },
+    get liveTest() { return test; },
     async saveComponent(def) {
       def.custom = true; def.cat = 'My components';
       const i = userLib.parts.findIndex((p) => p.id === def.id);
@@ -2870,12 +2993,12 @@
     userLib.blocks = userLib.blocks || [];
     let restored = null, ok = false;
     try { restored = JSON.parse(localStorage.getItem(AUTOSAVE) || 'null'); } catch (e) { restored = null; }
-    // the desktop backup file wins when it is newer (the web view's storage may have been full)
-    try { const f = JSON.parse((await PF.loadBackup()) || 'null'); if (f && Array.isArray(f.tabs) && f.tabs.length && (!restored || (f.at || 0) > (restored.at || 0))) restored = f; } catch (e) { /* no usable backup */ }
+    // the desktop backup file wins when it is newer, or when the web view's storage was too full to hold every tab
+    try { const f = JSON.parse((await PF.loadBackup()) || 'null'); if (f && Array.isArray(f.tabs) && f.tabs.length && (!restored || (f.at || 0) > (restored.at || 0) || (restored.partial && (f.at || 0) >= (restored.at || 0)))) restored = f; } catch (e) { /* no usable backup */ }
     if (restored && Array.isArray(restored.tabs) && restored.tabs.length) {
       try {
         restored.tabs.forEach((tb, i) => {
-          loadDoc(tb.doc, tb.file, tb.sheetId, i > 0);
+          loadDoc(tb.doc, tb.file, tb.sheetId, i > 0, { restored: true });
           dirty = !!tb.dirty; updateTitle();
         });
         const want = Math.min(Math.max(0, restored.active | 0), tabs.length - 1);

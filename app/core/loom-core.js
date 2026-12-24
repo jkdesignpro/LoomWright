@@ -303,7 +303,7 @@
   });
   def('timer_relay', {
     name: 'Timer / delay relay', cat: 'Relays & control', prefix: 'K', w: 80, h: 80,
-    props: [{ k: 'delay', l: 'Delay', d: '30s' }], sub: '{delay}',
+    props: [{ k: 'delay', l: 'Delay', d: '30s' }, { k: 'mode', l: 'Type', d: 'pulse', type: 'select', options: [['pulse', 'On for the delay, then off'], ['delay_on', 'On after the delay'], ['delay_off', 'Stays on for the delay after the trigger goes off']] }], sub: '{delay}',
     pins: [pin('30', 0, 20, '30 common'), pin('86', 0, 60, '86 trigger +'), pin('87', 80, 20, '87 output'), pin('85', 80, 60, '85 earth')],
     shapes: [...relayShapes(false), C(40, 40, 7, { w: 1.2 }), L(40, 40, 40, 35, { w: 1.2 }), L(40, 40, 44, 40, { w: 1.2 })],
   });

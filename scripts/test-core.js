@@ -428,6 +428,21 @@ assert.strictEqual(L.wireCode({ settings: { standard: 'sae' } }, { colour: 'brow
   assert.ok(run.loads.has(la.id) && !run.loads.has(lb.id) && start.loads.has(lb.id), 'each position joins its own pins');
   assert.strictEqual(L.simulate(q, { [st.key]: 3 }).loads.size, 0, 'joins to pins that are not there are ignored');
   assert.ok(L.poweringState(q, lb.id)[st.key] === 2, 'fault finding finds the start position');
+  const inv = () => L.buildNet(q, { switches: 'open', relays: 'open', protect: false }).inv;
+  const find = (p) => inv().find((it) => it.p.id === p.id);
+  assert.deepStrictEqual(L.blindParts(q, find(lb)), [], 'a load that can run has nothing blind in its way');
+
+  // the same key switch without positions feeding a relay coil: the app says it cannot see through it
+  L.updateCustomPart(q, { id: 'c_blind', custom: true, cat: 'My components', name: 'Key (no positions)', prefix: 'S', w: 60, h: 60,
+    pins: [{ id: '5', x: 0, y: 20 }, { id: '1', x: 60, y: 20 }], shapes: [{ t: 'rect', x: 10, y: 0, width: 40, h: 60 }] });
+  const kb = L.addPart(v, 'c_blind'), k = L.addPart(v, 'relay4'), m = L.addPart(v, 'motor'), lc = L.addPart(v, 'lamp'), md = L.addPart(v, 'module');
+  [[f, '2', kb, '5'], [kb, '1', k, '86'], [k, '85', g, 'G'], [f, '2', k, '30'], [k, '87', m, L.resolved(v, m).pins[0].id], [m, L.resolved(v, m).pins[1].id, g, 'G'], [lc, '2', g, 'G']].forEach(([a, ap, b, bp]) => L.addWire(v, `${a.label}:${ap}`, `${b.label}:${bp}`, { gauge: '1.0', length: '1' }));
+  assert.strictEqual(L.poweringState(q, find(m)), null, 'no switch setting runs the motor');
+  assert.deepStrictEqual(L.blindParts(q, find(m)).map((x) => [x.ref, x.custom]), [[kb.label, true]], 'because the relay coil is fed through a custom part with no positions');
+  assert.deepStrictEqual(L.blindParts(q, find(lc)), [], 'a lamp with no feed at all is not blamed on it');
+  const mp = L.resolved(v, md).pins;
+  L.addWire(v, `${f.label}:2`, `${md.label}:${mp[0].id}`); L.addWire(v, `${md.label}:${mp[3].id}`, `${lc.label}:1`);
+  assert.deepStrictEqual(L.blindParts(q, find(lc)).map((x) => [x.ref, x.custom]), [[md.label, false]], 'a lamp fed from a control module is put down to the module');
 }
 
 // whole-number fields are kept in range, whatever the file says
@@ -495,6 +510,37 @@ assert.strictEqual(L.wireCode({ settings: { standard: 'sae' } }, { colour: 'brow
   assert.ok(L.currentPath(sol2, v.sheet.id, lb.id), 'with a nominal current it has one');
   const w1 = sol.wires.find((x) => x.name === 'W1'), w10 = sol.wires.find((x) => x.name === 'W10');
   assert.ok(w1.dir === 1 && w10.dir === -1, 'current flows out of the battery + and back into its −');
+  // the relay coil has a current path of its own (clicked in the live test)
+  const cp = L.currentPath(sol, v.sheet.id, k.id);
+  assert.ok(cp && cp.parts.has(sw.id) && cp.wires.size >= 4, 'relay coil path goes through its switch');
+
+  // timer relays in time: pulse (the default), on-delay and off-delay
+  const none = new Set(), coil = new Set([kk]);
+  assert.deepStrictEqual(L.behaviour(v, k).timer, { ms: 30000, mode: 'pulse' });
+  assert.strictEqual(L.parseDelay('500 ms'), 500); assert.strictEqual(L.parseDelay('2min'), 120000); assert.strictEqual(L.parseDelay('1.5'), 1500);
+  let mem = new Map();
+  let r = L.timerStep(q, mem, coil, 1000);
+  assert.ok(!r.off.has(kk) && r.left.get(kk) === 30000, 'pulse: on from the trigger');
+  r = L.timerStep(q, mem, coil, 31000);
+  assert.ok(r.off.has(kk) && !r.left.has(kk), 'pulse: off once the delay has run');
+  r = L.timerStep(q, mem, none, 32000); r = L.timerStep(q, mem, coil, 33000);
+  assert.ok(!r.off.has(kk) && r.left.get(kk) === 30000, 'pulse: starts again when triggered again');
+  k.props.mode = 'delay_on'; k.props.delay = '5s'; mem = new Map();
+  r = L.timerStep(q, mem, coil, 0);
+  assert.ok(r.off.has(kk) && r.left.get(kk) === 5000, 'on-delay: held out at first');
+  r = L.timerStep(q, mem, coil, 5000);
+  assert.ok(!r.off.has(kk) && !r.left.size, 'on-delay: in after the delay');
+  k.props.mode = 'delay_off'; mem = new Map();
+  r = L.timerStep(q, mem, none, 0);
+  assert.ok(!r.hold.size && !r.off.size, 'off-delay: nothing before it is triggered');
+  r = L.timerStep(q, mem, coil, 1000); r = L.timerStep(q, mem, none, 2000);
+  assert.ok(r.hold.has(kk) && r.left.get(kk) === 5000, 'off-delay: held in after the trigger goes');
+  const s3 = L.simulate(q, {}, { hold: r.hold });
+  assert.ok(!s3.coils.has(kk) && s3.relays.has(kk) && s3.loads.has(la.id), 'a held relay keeps its contacts closed without coil power');
+  assert.ok(L.solveCircuit(q, {}, { hold: r.hold }).load(v.sheet.id, la.id).running, 'and the solver agrees');
+  r = L.timerStep(q, mem, none, 7000);
+  assert.ok(!r.hold.size && !r.left.size, 'off-delay: drops out after the delay');
+  assert.ok(L.behaviour(v, L.addPart(v, 'flasher')).flasher, 'a flasher unit is marked as one');
 }
 
 // a line drawn as a wire has a dark edge under its colour

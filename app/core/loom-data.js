@@ -286,13 +286,13 @@
     if (t === 'contura') { B.kind = 'switch'; B.states = ['Down', 'Off', 'Up']; B.def = 1; B.switched = (s) => (s === 0 ? [['2', '3'], ['5', '6']] : s === 2 ? [['2', '1'], ['5', '4']] : []); B.lamp = ['7', '8']; return B; }
     if (t === 'switch_rotary') { const n = parseInt(pr.positions, 10) || 3; B.kind = 'switch'; B.states = ['Off', ...seq(n, (i) => 'Position ' + (i + 1))]; B.switched = (s) => (s ? [['C', String(s)]] : []); return B; }
     if (t === 'ignition_switch') { B.kind = 'switch'; B.states = ['0 Off', 'I Accessory', 'II Ignition', 'III Start']; B.switched = (s) => [s === 1 || s === 2 ? ['30', '75'] : null, s >= 2 ? ['30', '15'] : null, s === 3 ? ['30', '50'] : null].filter(Boolean); return B; }
-    if (t === 'relay4' || t === 'timer_relay') { B.kind = 'relay'; B.coil = ['86', '85']; B.contacts = (on) => (on ? [['30', '87']] : []); B.rating = parseAmps(pr.rating) || 30; return B; }
+    if (t === 'relay4' || t === 'timer_relay') { B.kind = 'relay'; B.coil = ['86', '85']; B.contacts = (on) => (on ? [['30', '87']] : []); B.rating = parseAmps(pr.rating) || 30; if (t === 'timer_relay') B.timer = { ms: parseDelay(pr.delay), mode: TIMER_MODES.includes(pr.mode) ? pr.mode : TIMER_MODES[0] }; return B; }
     if (t === 'relay5') { B.kind = 'relay'; B.coil = ['86', '85']; B.contacts = (on) => (on ? [['30', '87']] : [['30', '87a']]); B.rating = parseAmps(pr.rating) || 30; return B; }
     if (t === 'relay_6ra') { B.kind = 'relay'; B.coil = ['W1', 'W2']; B.contacts = (on) => (on ? [['C1', 'C2']] : []); B.rating = parseAmps(pr.rating) || 17; return B; }
     if (t === 'fuse_box_lucas') { B.kind = 'protect'; B.switched = () => [['1', '2'], ['3', '4'], ['5', '6'], ['7', '8']]; B.multi = true; return B; }
     if (t === 'relay_ssr') { B.kind = 'relay'; B.coil = ['3', '4']; B.contacts = (on) => (on ? [['1', '2']] : []); B.rating = parseAmps(pr.rating) || 40; return B; }
     if (t === 'vsr') { B.kind = 'switch'; B.states = ['Open', 'Combined']; B.switched = (s) => (s ? [['A', 'B']] : []); B.ret = 'GND'; return B; }
-    if (t === 'flasher') { B.kind = 'switch'; B.states = ['Off', 'Flashing (on)']; B.def = 1; B.switched = (s) => (s ? [['B', 'L']] : []); return B; }
+    if (t === 'flasher') { B.kind = 'switch'; B.states = ['Off', 'Flashing (on)']; B.def = 1; B.switched = (s) => (s ? [['B', 'L']] : []); B.flasher = true; return B; }
     if (t === 'diode' || t === 'zener' || t === 'led') { B.kind = t === 'led' ? 'load' : 'diode'; if (t === 'led') { B.power = ['A']; B.earth = ['K']; } B.anode = 'A'; B.cathode = 'K'; return B; }
     if (t === 'pdm') {
       const no = Math.max(1, parseInt(pr.outputs, 10) || 1), ni = Math.max(0, parseInt(pr.inputs, 10) || 0);
@@ -352,6 +352,14 @@
   // GND.2, G.3 and so on are the second and third ground pins of a board
   function isEarthPin(id) { return /^(-|−|31|31b|E|GND|G|K|85)(\.\d+)?$/i.test(String(id)) && String(id) !== 'G1'; }
   function isSupplyPin(r, id) { const pn = r.pins.find((x) => x.id === id); const s = (id + ' ' + ((pn && pn.n) || '')).toLowerCase(); return /\+|12v|24v|ign|supply|feed|batt|power|vcc|v\+|in\b|^1$|^l1/.test(s); }
+  /* A time as written on a timer: "30s", "500 ms", "2 min", "1.5"; plain numbers are seconds. In milliseconds. */
+  const TIMER_MODES = ['pulse', 'delay_on', 'delay_off'];
+  function parseDelay(v) {
+    const m = /([\d.]+)\s*(ms|s|sec|m|min)?/i.exec(String(v == null ? '' : v));
+    if (!m || isNaN(parseFloat(m[1]))) return 30000;
+    const n = parseFloat(m[1]), u = (m[2] || 's').toLowerCase();
+    return n * (u === 'ms' ? 1 : u === 'm' || u === 'min' ? 60000 : 1000);
+  }
   function parseAmps(s) { const m = /([\d.]+)\s*A?/i.exec(String(s || '')); return m ? parseFloat(m[1]) : null; }
   /* Current a part draws, from its fields (amps, or watts at the system voltage). */
   function partCurrent(doc, p) {
@@ -367,6 +375,6 @@
     return 0;
   }
 
-  Object.assign(Loom, { TERMINALS, SERIES, addSeries, INSULATION, SLEEVING, seriesById, nearestWays, wireOD, bundleDiameter, suggestSleeve, behaviour, insideParts, partCurrent, parseAmps, isEarthPin, PROTECT });
+  Object.assign(Loom, { TERMINALS, SERIES, addSeries, INSULATION, SLEEVING, seriesById, nearestWays, wireOD, bundleDiameter, suggestSleeve, behaviour, insideParts, partCurrent, parseAmps, parseDelay, TIMER_MODES, isEarthPin, PROTECT });
   return Loom;
 });

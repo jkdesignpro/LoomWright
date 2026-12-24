@@ -109,8 +109,8 @@
       }
       tool = 'select'; temp = null; selected = null; renderAll(); return;
     }
-    const t = TOOLS.find((x) => x[2].toLowerCase() === e.key.toLowerCase());
-    if (t && !e.ctrlKey && !e.metaKey) { tool = t[0]; renderAll(); }
+    const hit = TOOLS.find((x) => x[2].toLowerCase() === e.key.toLowerCase());
+    if (hit && !e.ctrlKey && !e.metaKey) { tool = hit[0]; renderAll(); }
   }
 
   /* ----- geometry ----- */

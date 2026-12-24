@@ -23,7 +23,16 @@
   current takes, from the supply through fuses, switches and relay contacts and back to earth, with
   the circuits that power those relay coils. Tick *Show current flow* for moving dashes along every
   wire carrying current, in its direction and faster for more amps.
-- **Time in the live test.** Flasher units flash, and a timer relay drops out once its delay has run.
+- **Time in the live test.** Flasher units flash the lamps they feed. A timer relay follows its delay,
+  and has a new **Type**: on for the delay then off (as before), on after the delay, or staying on for
+  the delay after its trigger goes off. The time left shows under *Working now*.
+- **Live test: what would make it run.** Click a load that is not running and LoomWright lists the
+  fewest switch and fuse changes that would run it, with a button to make them. If nothing can run it
+  because its feed goes through a custom component with no switch positions, or a control module,
+  it names that part.
+- **Live test: fuses near or over their rating** show their current and rating on the sheet, amber
+  above 80% and red when they would blow. Click a pulled-in relay to see the path of its coil.
+- **File › Open recent** in the desktop app.
 - The desktop app also keeps its backup of open projects and unsaved changes as a file, and
   LoomWright says so if it cannot keep a backup at all.
 - The build pack and PDF show "Working…" while they are made, instead of the window looking frozen.
@@ -33,6 +42,8 @@
 
 **Also fixed**
 - Export PDF ignored the *black and white* tick and used the project setting instead.
+- If the app's own storage was too full to hold every open tab, the next start could bring back only
+  one of them even though the desktop backup file held them all.
 
 **Updates**
 - Tauri 2.13 and the MCP SDK 1.32.3.

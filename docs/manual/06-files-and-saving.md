@@ -26,6 +26,7 @@ In a **web browser**, a page is not allowed to write to a file it opened. In Chr
 ## Opening files
 
 - **File › Open** (<kbd>Ctrl</kbd>+<kbd>O</kbd>) opens a `.loom` file in a new tab.
+- **File › Open recent** lists the last twelve files you opened or saved in the desktop app, newest first. Click one to open it. A file that has been moved or deleted is taken off the list. **Clear list** empties it.
 - On Windows and Linux, double-clicking a `.loom` file opens it in LoomWright.
 - **File › Open example project** opens the Defender example.
 

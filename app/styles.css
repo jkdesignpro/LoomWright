@@ -192,6 +192,7 @@ kbd { font: 11.5px var(--sans); color: var(--muted); }
 .kv b { font-family: var(--mono); font-weight: 500; text-align: right; }
 .callout { border-radius: var(--r); padding: 6px 8px; font-size: 12px; border: 1px solid transparent; text-align: left; }
 .callout.warn { background: var(--warn-bg); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
+.callout.note { background: var(--accent2); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
 .callout.ok { background: var(--ok-bg); color: var(--ok); }
 .src-url { word-break: break-all; overflow-wrap: anywhere; }
 button.callout { cursor: pointer; width: 100%; }
@@ -283,6 +284,10 @@ table.data tr.group td { background: var(--raise); font-weight: 600; }
 .b-stage svg { width: 100%; height: 100%; display: block; touch-action: none; user-select: none; }
 .b-side { padding: 10px 12px; display: grid; gap: 12px; align-content: start; }
 .b-side .fld { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+.recent-list { display: grid; gap: 4px; max-height: 50vh; overflow: auto; margin-bottom: 10px; }
+.recent-list button { display: grid; gap: 1px; text-align: left; border: 1px solid var(--line); background: var(--panel); color: inherit; border-radius: var(--r); padding: 6px 9px; cursor: pointer; font: inherit; }
+.recent-list button:hover { border-color: var(--accent); background: var(--accent2); }
+.recent-list span { font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
 .b-list { display: grid; gap: 2px; max-height: 170px; overflow: auto; }
 .b-list button { text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 3px; padding: 2px 7px; cursor: pointer; font-family: var(--mono); font-size: 11.5px; }
 .b-list button.on { border-color: var(--accent); background: var(--accent2); }

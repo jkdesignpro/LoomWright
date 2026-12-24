@@ -37,7 +37,6 @@
       const ra = this.find(a), rb = this.find(b);
       if (ra === rb) return;
       const na = this.n.get(ra) || 1, nb = this.n.get(rb) || 1;
-      // EARTH stays the root of its group: other code compares roots with uf.find(EARTH), which is the same either way
       if (na > nb) { this.p.set(rb, ra); this.n.set(ra, na + nb); } else { this.p.set(ra, rb); this.n.set(rb, na + nb); }
     }
   }
@@ -70,7 +69,7 @@
 
   /* The circuit as resistors and sources, in one switch state. */
   function network(project, state, opts = {}) {
-    const sim = Loom.simulate(project, state, { relays: opts.relays, off: opts.off });
+    const sim = Loom.simulate(project, state, { relays: opts.relays, off: opts.off, hold: opts.hold });
     const B = Loom.buildNet(project, { state, relays: sim.relays, pdm: sim.pdm, switches: 'state', protect: true, edges: true });
     const uf = new UF();
     B.inv.forEach((it) => Loom.resolved(it.v, it.p).pins.forEach((pn) => uf.find(key(it.sheet, it.p.id, pn.id))));
@@ -351,6 +350,67 @@
      earth), then the same again from the coil or control input of every relay or module
      found, until nothing new turns up. */
   function relevantParts(project, target) {
+    return new Set([...reach(project, target).found].map((it) => partKey(it.p)));
+  }
+  /* Parts that stop a load from ever running because the app cannot see through them: a custom component
+     with no switch positions and no parts inside, or a control module. Found by asking "what if this part
+     passed power?": with every switch in all its positions at once, and relays pulling in only when their
+     coil is fed, the load cannot run as drawn but can once the part conducts. Used to explain why no
+     switch setting runs a load. Returns [] when the load could run, or when nothing of the kind is in the way. */
+  function blindParts(d, target) {
+    const project = projectOf(d);
+    if (couldRun(project, target, null)) return [];
+    const { seen, inv, R } = reach(project, target), tk = instKey(target), cands = new Map();
+    inv.forEach((it) => {
+      const def = Loom.partDef(it.v, it.p.type) || {};
+      const blind = it.p.type === 'module' || (def.custom && !def.inside && !((def.positions || []).length >= 2));
+      if (!blind || it.b.kind !== 'other' || instKey(it) === tk || Loom.realPart(it.p.id) !== it.p.id || cands.has(partKey(it.p))) return;
+      const roots = Loom.resolved(it.v, it.p).pins.filter((pn) => it.v.wires.some((w) => (w.from.part === it.p.id && String(w.from.pin) === String(pn.id)) || (w.to.part === it.p.id && String(w.to.pin) === String(pn.id)))).map((pn) => R(it, pn.id));
+      if (new Set(roots).size < 2 || !roots.some((r) => seen.has(r))) return;
+      cands.set(partKey(it.p), { key: partKey(it.p), part: it.p.id, sheetId: it.sheet.id, ref: it.p.label || def.name || it.p.type, name: def.name || it.p.type, custom: !!def.custom });
+    });
+    const one = [...cands.values()].filter((c) => couldRun(project, target, new Set([c.key])));
+    if (one.length) return one;
+    // none on its own: several in a row. Keep the fewest that are needed together.
+    let keep = [...cands.keys()];
+    if (keep.length < 2 || !couldRun(project, target, new Set(keep))) return [];
+    [...keep].forEach((k) => { const rest = keep.filter((x) => x !== k); if (rest.length && couldRun(project, target, new Set(rest))) keep = rest; });
+    return keep.map((k) => cands.get(k));
+  }
+  /* The most hopeful case: every switch in all its positions at once, relays in only if their coil is then fed.
+     Does the part touch both a supply and earth? through: parts taken as conducting (see blindParts). */
+  function couldRun(project, target, through) {
+    const tk = instKey(target);
+    let relays = new Set();
+    for (let i = 0; i < 40; i++) {
+      const { uf, inv } = Loom.buildNet(project, { switches: 'closed', relays, through });
+      inv.forEach((it) => {
+        const b = it.b, k = (pin) => key(it.sheet, it.p.id, pin);
+        if (b.kind === 'diode' || (b.kind === 'load' && b.anode)) uf.union(k(b.anode), k(b.cathode));
+        if (b.kind === 'converter') uf.union(k(b.input), k(b.output));
+      });
+      const earth = uf.find(EARTH), live = new Set(), R = (it, pin) => uf.find(key(it.sheet, it.p.id, pin));
+      inv.forEach((it) => {
+        if (it.b.kind === 'source' && it.b.source) live.add(R(it, it.b.source));
+        if (it.b.liveFeed) live.add(R(it, it.b.liveFeed));
+      });
+      const hot = (r) => live.has(r) && r !== earth, next = new Set(relays);
+      inv.forEach((it) => {
+        if (it.b.kind !== 'relay') return;
+        let on;
+        if (it.b.runInput) on = hot(R(it, it.b.runInput));
+        else { const a = R(it, it.b.coil[0]), c = R(it, it.b.coil[1]); on = (hot(a) && c === earth) || (hot(c) && a === earth); }
+        if (on) next.add(partKey(it.p));
+      });
+      if (next.size === relays.size) {
+        const roots = inv.filter((it) => instKey(it) === tk).flatMap((it) => Loom.resolved(it.v, it.p).pins.map((pn) => R(it, pn.id)));
+        return roots.some(hot) && roots.some((r) => r === earth);
+      }
+      relays = next;
+    }
+    return false;
+  }
+  function reach(project, target) {
     const { uf, inv } = Loom.buildNet(project, { switches: 'open', relays: 'open' });
     const R = (it, pin) => uf.find(key(it.sheet, it.p.id, pin));
     const earth = uf.find(EARTH), stops = new Set([earth]), adj = new Map();
@@ -394,7 +454,7 @@
         if (b.kind === 'relay' || b.kind === 'pdm' || b.kind === 'converter') walk(pinsOf(it));
       });
     }
-    return new Set([...found].map((it) => partKey(it.p)));
+    return { found, seen, inv, R };
   }
 
   /* With every switch and relay contact closed at once, does the part touch both a supply and
@@ -791,6 +851,6 @@ ${f.notes.length ? `<ul class="fs-notes">${f.notes.map((n) => `<li>${esc(n)}</li
   }
   if (typeof Loom.PACK_CSS === 'string') Loom.PACK_CSS += FAULT_CSS;
 
-  Object.assign(Loom, { currentPath, solveCircuit, poweringState, faultFind, faultSheetHTML, faultSheetText, faultTargets, loadVoltages, FAULT_SYMPTOMS: SYMPTOMS, FAULT_CSS });
+  Object.assign(Loom, { currentPath, blindParts, solveCircuit, poweringState, faultFind, faultSheetHTML, faultSheetText, faultTargets, loadVoltages, FAULT_SYMPTOMS: SYMPTOMS, FAULT_CSS });
   return Loom;
 });
