@@ -994,6 +994,15 @@
       const dash = tracers.length === 2 ? `4 8` : `6 6`;
       s += `<path d="${d}" fill="none" stroke="${t.hex}" stroke-width="${sw * 0.62}" stroke-dasharray="${dash}" stroke-dashoffset="${i * 6}" stroke-linejoin="round"/>`;
     });
+    // live test: moving dashes in the direction current flows, faster for more amps (CSS class lw-flow)
+    const fl = o.flow && o.flow.get(w.id);
+    if (fl) {
+      const fp = fl.dir < 0 ? pts.slice().reverse() : pts, fd = 'M' + fp.map((p) => `${p.x} ${p.y}`).join(' L');
+      const hex = String(main.hex || '#888').replace('#', ''), rgb = hex.length === 6 ? [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)) : [136, 136, 136];
+      const light = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114 > 160;
+      const dur = fl.amps >= 10 ? 0.35 : fl.amps >= 3 ? 0.6 : fl.amps >= 0.5 ? 1 : 1.6;
+      s += `<path d="${fd}" fill="none" stroke="${light ? '#262b28' : '#ffffff'}" stroke-opacity=".95" stroke-width="${Math.max(1.2, sw * 0.45)}" stroke-dasharray="2 8" stroke-linecap="round" stroke-linejoin="round" class="lw-flow" style="animation-duration:${dur}s" pointer-events="none"/>`;
+    }
     [pts[0], pts[pts.length - 1]].forEach((p) => { s += `<circle cx="${p.x}" cy="${p.y}" r="${Math.max(2.4, sw / 2 + 1)}" fill="#262b28"/>`; });
     if (edit || o.tag) s += `<path d="${d}" fill="none" stroke="transparent" stroke-width="${Math.max(12, sw + 8)}" data-wire="${w.id}" class="wirehit"/>`;
     return s + (dim ? '</g>' : '');

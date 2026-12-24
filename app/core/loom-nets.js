@@ -164,13 +164,19 @@
         });
         if (powered.size === before) break;
       }
-      const next = new Set();
+      // coils: relays whose coil is powered; opts.off holds relays kept out all the same (a timer that has run out)
+      const next = new Set(), coils = new Set(), off = opts.off instanceof Set ? opts.off : null;
       inv.forEach((it) => {
         if (it.b.kind !== 'relay') return;
-        if (it.b.runInput) { const r = rootOf(it, it.b.runInput); if (powered.has(r) && r !== earth) next.add(partKey(it.p)); return; }
-        const a = rootOf(it, it.b.coil[0]), c = rootOf(it, it.b.coil[1]);
-        if (it.b.needsJoined && !it.b.needsJoined.every(([x, y]) => rootOf(it, x) === rootOf(it, y))) return;
-        if ((powered.has(a) && c === earth) || (powered.has(c) && a === earth)) next.add(partKey(it.p));
+        let on = false;
+        if (it.b.runInput) { const r = rootOf(it, it.b.runInput); on = powered.has(r) && r !== earth; }
+        else {
+          const a = rootOf(it, it.b.coil[0]), c = rootOf(it, it.b.coil[1]);
+          on = (!it.b.needsJoined || it.b.needsJoined.every(([x, y]) => rootOf(it, x) === rootOf(it, y))) && ((powered.has(a) && c === earth) || (powered.has(c) && a === earth));
+        }
+        if (!on) return;
+        coils.add(partKey(it.p));
+        if (!off || !off.has(partKey(it.p))) next.add(partKey(it.p));
       });
       // electronic power modules: an output is on when its control input is
       const nextPdm = new Set();
@@ -182,7 +188,7 @@
           if (on) nextPdm.add(partKey(it.p) + '#' + o.pin);
         });
       });
-      result = { uf, inv, earth, powered, relays: next, pdm: nextPdm };
+      result = { uf, inv, earth, powered, relays: next, pdm: nextPdm, coils };
       if ([...next].sort().join() === [...relays].sort().join() && [...nextPdm].sort().join() === [...pdm].sort().join()) break;
       relays = next; pdm = nextPdm;
     }
@@ -200,7 +206,7 @@
       if (b.kind === 'source' && powered.has(earth) && R(b.source) === earth) shorts.push(it.p.label || it.p.type);
     });
     if (powered.has(earth) && !shorts.length) shorts.push('a supply');
-    return { wires, loads, relays: result.relays, pdm: result.pdm, shorts, state };
+    return { wires, loads, relays: result.relays, coils: result.coils, pdm: result.pdm, shorts, state };
   }
   /* The states a part can be switched between in the live test, or null. */
   function partStates(d, p) {

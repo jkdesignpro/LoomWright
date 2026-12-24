@@ -328,6 +328,9 @@
       if (g.status === 'too small') out.push({ level: 'warn', text: `${g.harness}: the bundle at ${g.label} is about ${g.diameter} mm but the hole is ${g.hole} mm.` });
       else if (g.status === 'tight') out.push({ level: 'info', text: `${g.harness}: the bundle at ${g.label} fills ${g.fill}% of the ${g.hole} mm hole. Leave room for sleeving and a spare wire.` });
     });
+    allWires(project).forEach(({ v, w }) => {
+      if (w.colour && (w.tracer === w.colour || w.tracer2 === w.colour)) out.push({ level: 'warn', rule: 'TRACER-SAME', wire: w.id, sheetId: v.sheet.id, text: `${w.name} has a tracer the same colour as the wire, so it cannot be seen. Pick another tracer colour or none.` });
+    });
     return out.concat(canChecks(project), earthColourChecks(project));
   }
 

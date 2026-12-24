@@ -70,7 +70,7 @@
 
   /* The circuit as resistors and sources, in one switch state. */
   function network(project, state, opts = {}) {
-    const sim = Loom.simulate(project, state, { relays: opts.relays });
+    const sim = Loom.simulate(project, state, { relays: opts.relays, off: opts.off });
     const B = Loom.buildNet(project, { state, relays: sim.relays, pdm: sim.pdm, switches: 'state', protect: true, edges: true });
     const uf = new UF();
     B.inv.forEach((it) => Loom.resolved(it.v, it.p).pins.forEach((pn) => uf.find(key(it.sheet, it.p.id, pn.id))));
@@ -130,8 +130,9 @@
       } else if (b.kind === 'load') {
         if (!first(it)) return;
         if (it.p.type === 'led') { const I = Loom.partCurrent(it.v, it.p) || 0.02; els.push({ type: 'diode', it, a: P('A'), k: P('K'), vf: 2, r: Math.max(1, (vn - 2) / I), on: false, load: true }); return; }
-        const I = Loom.partCurrent(it.v, it.p);
-        if (!(I > 0)) { unrated.push(it); return; }
+        let I = Loom.partCurrent(it.v, it.p);
+        // opts.assumeUnrated: a nominal current for loads with no rating, so current flow can be shown
+        if (!(I > 0)) { unrated.push(it); if (!(opts.assumeUnrated > 0)) return; I = opts.assumeUnrated; }
         const pw = b.power, ea = b.earth.find((x) => touched.has(P(x))) || b.earth[0];
         const live = pw.filter((x) => touched.has(P(x)));
         const use = live.length ? live : pw.slice(0, 1);
@@ -237,7 +238,7 @@
       const va = S.at(root(e.a)), vb = S.at(root(e.b)), amps = (va - vb) / e.r;
       e.amps = amps; e.drop = va - vb;
       if (e.kind !== 'wire') return;
-      const w = e.wire, x = { id: w.id, sheetId: e.v.sheet.id, name: w.name, from: Loom.pinName(e.v, w.from), to: Loom.pinName(e.v, w.to), amps: +Math.abs(amps).toFixed(2), drop: +Math.abs(va - vb).toFixed(3), volts: +Math.max(va, vb).toFixed(2), gauge: w.gauge, guessed: e.guessed };
+      const w = e.wire, x = { id: w.id, sheetId: e.v.sheet.id, name: w.name, from: Loom.pinName(e.v, w.from), to: Loom.pinName(e.v, w.to), amps: +Math.abs(amps).toFixed(2), drop: +Math.abs(va - vb).toFixed(3), volts: +Math.max(va, vb).toFixed(2), gauge: w.gauge, guessed: e.guessed, dir: amps >= 0 ? 1 : -1, current: amps };
       wires.push(x); wireAt.set(e.v.sheet.id + '|' + w.id, x);
       if (Math.abs(amps) > 0.01 && e.guessed) live.add(w.name + (e.guessed === 'length' ? ' has no length' : ' has no size'));
     });
@@ -288,6 +289,49 @@
       wire: (sheetId, wireId) => wireAt.get(sheetId + '|' + wireId) || null,
       _N: N, _S: S,
     };
+  }
+
+  /* The path current takes through one running load in a solved circuit: the wires and parts
+     upstream from the supply to the load, and downstream from the load to earth. A relay contact
+     on that path brings in its coil's path too, so the whole chain that makes the load run shows.
+     Returns { wires: Set of wire ids, parts: Set of part ids } (all sheets), or null if no current flows. */
+  function currentPath(sol, sheetId, partId) {
+    if (!sol || !sol._N) return null;
+    const N = sol._N, { root, res, els } = N, EPS = 1e-4;
+    const into = new Map(), out = new Map();
+    res.forEach((e) => {
+      if (!(Math.abs(e.amps) > EPS)) return;
+      const a = root(e.a), b = root(e.b), [from, to] = e.amps > 0 ? [a, b] : [b, a];
+      (into.get(to) || into.set(to, []).get(to)).push({ node: from, e });
+      (out.get(from) || out.set(from, []).get(from)).push({ node: to, e });
+    });
+    const wires = new Set(), parts = new Set(), done = new Set();
+    const take = (e) => {
+      if (e.kind === 'wire') wires.add(e.wire.id);
+      else if (e.it) { parts.add(Loom.realPart ? Loom.realPart(e.it.p.id) : e.it.p.id); if (e.other) parts.add(e.other.p.id); }
+    };
+    const walk = (start, links) => {
+      const seen = new Set([start]), q = [start];
+      while (q.length) {
+        const x = q.shift();
+        (links.get(x) || []).forEach(({ node, e }) => { take(e); if (e.kind === 'relay' && e.it) coil(e.it); if (!seen.has(node)) { seen.add(node); q.push(node); } });
+      }
+    };
+    const through = (el) => {
+      parts.add(Loom.realPart ? Loom.realPart(el.it.p.id) : el.it.p.id);
+      const [hi, lo] = el.type === 'diode' ? [el.a, el.k] : [el.a, el.b];
+      walk(hi, into); walk(lo, out);
+    };
+    const coil = (it) => {
+      const k = instKey(it);
+      if (done.has('coil:' + k)) return; done.add('coil:' + k);
+      els.filter((el) => el.owner === 'coil' && el.it && instKey(el.it) === k).forEach(through);
+    };
+    const mine = els.filter((el) => el.it && ((el.type === 'R' && el.owner) || (el.type === 'diode' && el.load)) && el.it.p.id === partId && (!sheetId || el.it.sheet.id === sheetId));
+    if (!mine.length) return null;
+    const k = instKey(mine[0].it);
+    els.filter((el) => el.it && instKey(el.it) === k && ((el.type === 'R' && el.owner) || (el.type === 'diode' && el.load))).forEach(through);
+    return wires.size || parts.size > 1 ? { wires, parts } : null;
   }
 
   /* ---------------- Fault finding ---------------- */
@@ -747,6 +791,6 @@ ${f.notes.length ? `<ul class="fs-notes">${f.notes.map((n) => `<li>${esc(n)}</li
   }
   if (typeof Loom.PACK_CSS === 'string') Loom.PACK_CSS += FAULT_CSS;
 
-  Object.assign(Loom, { solveCircuit, poweringState, faultFind, faultSheetHTML, faultSheetText, faultTargets, loadVoltages, FAULT_SYMPTOMS: SYMPTOMS, FAULT_CSS });
+  Object.assign(Loom, { currentPath, solveCircuit, poweringState, faultFind, faultSheetHTML, faultSheetText, faultTargets, loadVoltages, FAULT_SYMPTOMS: SYMPTOMS, FAULT_CSS });
   return Loom;
 });

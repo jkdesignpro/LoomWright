@@ -73,6 +73,7 @@ Click a part on the sheet to move it to its next position, or choose its positio
 | Split charge relay (VSR) | Open, Combined |
 | Flasher unit | Off, Flashing (on) (starts on) |
 | Winch control box | Stop, Wind in, Wind out |
+| A custom component with switch positions | The positions given in the component builder |
 | Alternator | Engine off, Engine running |
 | Solar panel | Dark, Sun |
 | Push button, start (NO), Push button, stop (NC), Emergency stop | Released, Pressed |
@@ -88,6 +89,8 @@ The live test remembers which relays and contactors were pulled in a moment ago.
 
 Fuse boxes always pass power to every way; to test a blown fuse, use separate fuse parts.
 
+**Time runs in the live test.** A **Flasher unit** that is fed and set to **Flashing** switches its output on and off, so the indicator lamps flash. A **Timer / delay relay** pulls in when its coil is powered and drops out once its **Delay** has passed (such as `30s`, `2 min` or `500ms`), as a glow plug timer does. Switch its coil off and on again to start the time again. **Reset all** also resets the timers.
+
 ### What you see
 
 - **Powered wires glow**, and loads that have both a live feed and an earth are highlighted as working.
@@ -95,6 +98,12 @@ Fuse boxes always pass power to every way; to test a blown fuse, use separate fu
 - If a position connects a supply straight to earth, a **Short circuit** warning names the supply.
 - Switches show their position under them on the sheet.
 - Each running load with a current or wattage shows its volts and amps beside it, such as `12.3 V · 4.5 A`. See [Volts and amps](#volts-and-amps).
+
+### Current flow and current paths
+
+- Tick **Show current flow** under **Current** in the Properties pane to see moving dashes along every wire carrying current, in the direction the current flows: out of the supply, through the load and back to earth. The more amps, the faster they move. LoomWright remembers the choice. If your computer is set to reduce motion, the dashes stand still.
+- **Click a running load** on the sheet, or its name in **Voltage at each load**, to light up the path its current takes: the feed from the supply through fuses, switches and relay contacts, and the earth back to the supply. When a relay is on that path, the circuit that powers its coil lights up too, so you can see everything that makes the load run. Everything else is dimmed. Click the load again, or **Clear path**, to go back.
+- A load with no current or wattage set is given a small nominal current for the flow and the path, so its wires still show. Its volts and amps are still listed as **no rating**.
 
 **Reset all** puts every part back to its starting position. **Stop test**, or <kbd>Esc</kbd>, ends the test.
 

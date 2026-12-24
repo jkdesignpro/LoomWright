@@ -548,3 +548,10 @@ html.work-dark :is(#canvas, #b-svg) [fill="#000"][fill-opacity] { fill: #fff; }
 html.work-dark :is(#canvas, #b-svg) :is([stroke="#eef0f2"], [stroke="#f1f3f1"]) { stroke: #25282c; }
 html.work-dark :is(#canvas, #b-svg) :is([stroke="#dde1e6"], [stroke="#dfe4e0"]) { stroke: #30343a; }
 html.work-dark :is(#canvas, #b-svg) [stroke="#9aa3ab"] { stroke: #5d646b; }
+/* "Working…" cover while a long report is made, so the window does not look frozen */
+.busy-cover { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .18); cursor: progress; }
+.busy-cover > div { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); padding: 12px 18px; font-size: 13px; }
+/* live test current flow: dashes move along the wire in the direction of the current */
+.lw-flow { animation: lw-flow 1s linear infinite; }
+@keyframes lw-flow { to { stroke-dashoffset: -20; } }
+@media (prefers-reduced-motion: reduce) { .lw-flow { animation: none; } }

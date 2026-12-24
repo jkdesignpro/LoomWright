@@ -46,12 +46,12 @@ Besides your project files, LoomWright keeps a few things of its own on this com
 
 | What | Where it is kept |
 | --- | --- |
-| The projects you had open, including unsaved changes | The app's own storage. They reopen next time you start LoomWright. |
+| The projects you had open, including unsaved changes | The app's own storage, and in the desktop app also a file called `autosave.json` in its data folder, written a moment after each change. They reopen next time you start LoomWright. |
 | Save points (copies of each project at points in time) | The app's own storage. See [Save points](22-revisions-and-save-points.md#save-points). |
 | My components, My blocks and your saved palette of colours | A file called `library.json` in the desktop app's data folder, or the browser's storage when running in a browser. |
 | Language, theme and similar settings | The app's own storage. |
 
-The projects LoomWright remembers are a safety net in case the computer or the program stops unexpectedly. They are not a substitute for saving: save your work to a `.loom` file, and keep a copy somewhere else.
+The projects LoomWright remembers are a safety net in case the computer or the program stops unexpectedly. They are not a substitute for saving: save your work to a `.loom` file, and keep a copy somewhere else. If LoomWright cannot keep this backup (for example the browser's storage is full), it says so once: save your work then.
 
 ## Where the desktop app keeps its data
 

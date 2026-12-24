@@ -118,6 +118,11 @@
       try { localStorage.setItem('loomwright.library.v1', t); } catch (e) { /* storage unavailable */ }
     },
 
+    /* Backup of unsaved work as a file (desktop app only). saveBackup returns false if it failed. */
+    canBackup: !!invoke,
+    async saveBackup(text) { if (!invoke) return false; try { await invoke('save_backup', { contents: text }); return true; } catch (e) { console.warn(e); return false; } },
+    async loadBackup() { if (!invoke) return null; try { return await invoke('load_backup'); } catch (e) { return null; } },
+
     /* Where the desktop app keeps its data, and whether it runs as a portable copy. */
     async appInfo() { if (!invoke) return null; try { return await invoke('app_info'); } catch (e) { return null; } },
 

@@ -15,6 +15,11 @@ jobs:
           node-version: 22
       - name: Core library and compressed air
         run: npm test
+      - name: Click-through test of the editor
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run test:ui
       - name: Manual builds without broken links
         run: npm run manual
       - name: Claude add-on

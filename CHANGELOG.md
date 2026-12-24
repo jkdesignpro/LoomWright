@@ -19,6 +19,21 @@
   Lucas / Land Rover). A new design check notes earths in another colour, and flags a plain
   earth-coloured wire that is not an earth.
 
+- **Live test: current paths and current flow.** Click a running load to light up the path its
+  current takes, from the supply through fuses, switches and relay contacts and back to earth, with
+  the circuits that power those relay coils. Tick *Show current flow* for moving dashes along every
+  wire carrying current, in its direction and faster for more amps.
+- **Time in the live test.** Flasher units flash, and a timer relay drops out once its delay has run.
+- The desktop app also keeps its backup of open projects and unsaved changes as a file, and
+  LoomWright says so if it cannot keep a backup at all.
+- The build pack and PDF show "Working…" while they are made, instead of the window looking frozen.
+- A new check finds a tracer the same colour as its wire.
+- <kbd>Esc</kbd> closes the component builder when nothing has changed.
+- A click-through test of the editor in a real browser now runs on every change.
+
+**Also fixed**
+- Export PDF ignored the *black and white* tick and used the project setting instead.
+
 **Updates**
 - Tauri 2.13 and the MCP SDK 1.32.3.
 

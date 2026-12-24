@@ -466,9 +466,35 @@ assert.strictEqual(L.wireCode({ settings: { standard: 'sae' } }, { colour: 'brow
   assert.deepStrictEqual(ec().map((c) => [c.wire, c.level]).sort(), [[feed.id, 'warn'], [ret.id, 'info']].sort(), 'a black feed and a red earth are both found');
   feed.colour = 'brown'; ret.colour = 'black';
   assert.strictEqual(ec().length, 0, 'brown feed and black earth are fine');
+  ret.tracer = 'black';
+  assert.ok(L.validate(q).some((c) => c.rule === 'TRACER-SAME' && c.wire === ret.id), 'a tracer the same colour as the wire is found');
+  delete ret.tracer;
   q.settings.projectType = 'household';
   ret.colour = 'red';
   assert.strictEqual(ec().length, 0, 'not applied outside vehicle projects');
+}
+
+// live test: a timer that has run out keeps its relay out; the current path of a load; flow direction
+{
+  const q = L.newDoc('timer'), v = L.view(q, 0);
+  const bat = L.addPart(v, 'battery'), f = L.addPart(v, 'fuse', { props: { rating: '10A' } }), sw = L.addPart(v, 'switch_spst'), k = L.addPart(v, 'timer_relay'), la = L.addPart(v, 'lamp', { props: { watts: '24W' } }), lb = L.addPart(v, 'lamp'), g = L.addPart(v, 'ground_chassis');
+  [[bat, '+', f, '1'], [f, '2', sw, '1'], [sw, '2', k, '86'], [k, '85', g, 'G'], [f, '2', k, '30'], [k, '87', la, '1'], [la, '2', g, 'G'], [f, '2', lb, '1'], [lb, '2', g, 'G'], [bat, '-', g, 'G']].forEach(([a, ap, b, bp]) => L.addWire(v, `${a.label}:${ap}`, `${b.label}:${bp}`, { gauge: '1.0', length: '1' }));
+  const on = { [L.partKey(sw)]: 1 }, kk = L.partKey(k);
+  const s1 = L.simulate(q, on);
+  assert.ok(s1.coils.has(kk) && s1.relays.has(kk) && s1.loads.has(la.id), 'timer relay pulls in with its coil powered');
+  const s2 = L.simulate(q, on, { off: new Set([kk]) });
+  assert.ok(s2.coils.has(kk) && !s2.relays.has(kk) && !s2.loads.has(la.id), 'a timer that has run out drops its contacts');
+  const sol = L.solveCircuit(q, on);
+  const path = L.currentPath(sol, v.sheet.id, la.id);
+  const names = new Set([...path.wires].map((id) => v.wires.find((w) => w.id === id).name));
+  ['W1', 'W5', 'W6', 'W7', 'W10', 'W3', 'W4', 'W2'].forEach((n) => assert.ok(names.has(n), `lamp path has ${n}: ${[...names]}`));
+  assert.ok(!names.has('W8') && !names.has('W9'), 'the other lamp is not on the path');
+  assert.ok(path.parts.has(k.id) && path.parts.has(sw.id) && path.parts.has(f.id), 'relay, its switch and the fuse are on the path');
+  assert.ok(!L.currentPath(sol, v.sheet.id, lb.id), 'an unrated lamp draws nothing, so has no path');
+  const sol2 = L.solveCircuit(q, on, { assumeUnrated: 0.1 });
+  assert.ok(L.currentPath(sol2, v.sheet.id, lb.id), 'with a nominal current it has one');
+  const w1 = sol.wires.find((x) => x.name === 'W1'), w10 = sol.wires.find((x) => x.name === 'W10');
+  assert.ok(w1.dir === 1 && w10.dir === -1, 'current flows out of the battery + and back into its −');
 }
 
 // a line drawn as a wire has a dark edge under its colour

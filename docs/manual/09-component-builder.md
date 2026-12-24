@@ -34,7 +34,7 @@ Pick a tool, then draw in the middle:
 | Pin (connection point) | <kbd>P</kbd> | Click on the edge of the symbol where a wire should attach. |
 
 - Shapes snap to a 5-unit grid. Pins snap to the 10-unit grid of the drawing, so wires line up with them, and stay inside the outline.
-- <kbd>Esc</kbd> goes back to **Select and move**.
+- <kbd>Esc</kbd> goes back to **Select and move** and clears the selection. Pressed again, it closes the builder if nothing has changed; with changes, use **Save** or **Cancel**.
 - <kbd>Delete</kbd> removes the selected shape or pin.
 - <kbd>Ctrl</kbd>+<kbd>Z</kbd>, or **Undo**, undoes the last change in the builder.
 

@@ -45,6 +45,7 @@
     root.hidden = false;
     wire();
     renderAll();
+    root.focus({ preventScroll: true });
   }
   function close() { root.hidden = true; root.innerHTML = ''; }
 
@@ -100,7 +101,14 @@
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && selected) { e.preventDefault(); removeSelected(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $('#b-undo').click(); return; }
-    if (e.key === 'Escape') { tool = 'select'; temp = null; renderAll(); return; }
+    if (e.key === 'Escape') {
+      // first Esc drops the tool or selection; on an idle builder it closes, unless there are changes to lose
+      if (tool === 'select' && !temp && !selected) {
+        if (!history.length) close(); else window.LoomEditor.toast(t('Unsaved changes: click Save, or Cancel to close without saving.'));
+        return;
+      }
+      tool = 'select'; temp = null; selected = null; renderAll(); return;
+    }
     const t = TOOLS.find((x) => x[2].toLowerCase() === e.key.toLowerCase());
     if (t && !e.ctrlKey && !e.metaKey) { tool = t[0]; renderAll(); }
   }
