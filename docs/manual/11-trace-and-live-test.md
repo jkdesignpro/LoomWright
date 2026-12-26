@@ -55,11 +55,18 @@ Start it with **Tools › Live circuit test**, or the **Test** button on the too
 
 ### Operating parts
 
-Click a part on the sheet to move it to its next position, or choose its position under **Controls** in the Properties pane. The parts you can operate, and their positions, are:
+Click a part on the sheet to move it to its next position, or choose its position under **Controls** in the Properties pane. On a project with many switches and fuses, **Controls** shows those of the sheet you are on, and the rest under **Other sheets**: click that to open the list.
+
+**Positions that spring back.** A push button stays pressed only while you hold the mouse button down on it, and springs back when you let go, as the real one does. So does the **Start** position of the ignition switch, a start or stop button, and any position of your own switch marked `(spring)`. Where a switch has several resting positions as well, such as a key switch, a click moves between those, and holding the mouse button down on it goes to the sprung position until you let go. Chosen from **Controls**, a sprung position stays in for a moment and then goes back. To keep one in while you look at the circuit, tick **Hold push buttons and sprung positions in** under **Controls**.
+
+**Fuse boxes.** Click a fuse in a fuse box to blow that one fuse; click it again to mend it. **Controls** lists the box with **All fuses OK** and each fuse blown in turn. One fuse of a box can be blown at a time.
+
+The parts you can operate, and their positions, are:
 
 | Part | Positions |
 | --- | --- |
 | Blade fuse, Maxi / MIDI / ANL fuse, fusible link, circuit breaker | OK, Blown |
+| Fuse box, Lucas four-fuse box | All fuses OK, then each fuse blown |
 | Switch, push button (normally open), pressure and temperature switches | Open, Closed |
 | Push button (normally closed) | Closed, Pressed (open) |
 | Changeover switch | Position 1, Position 2 |
@@ -73,6 +80,8 @@ Click a part on the sheet to move it to its next position, or choose its positio
 | Split charge relay (VSR) | Open, Combined |
 | Flasher unit | Off, Flashing (on) (starts on) |
 | Winch control box | Stop, Wind in, Wind out |
+| A custom component with switch positions | The positions given in the component builder |
+| A control module with **Switch positions** filled in | The positions given there |
 | Alternator | Engine off, Engine running |
 | Solar panel | Dark, Sun |
 | Push button, start (NO), Push button, stop (NC), Emergency stop | Released, Pressed |
@@ -86,7 +95,19 @@ A **Contact of a contactor or relay** drawn apart from its coil follows the cont
 
 The live test remembers which relays and contactors were pulled in a moment ago. So a hold-in contact across a start button keeps the contactor in when you set the button back to **Released**, as a real latching circuit does. Press the stop button to drop it out. Stopping the live test and starting it again starts with every relay out.
 
-Fuse boxes always pass power to every way; to test a blown fuse, use separate fuse parts.
+**Resistors pass current.** A lamp or LED with a resistor in its feed or its earth runs, and the volts and amps allow for the resistor. Write the value as `470R`, `4k7`, `1M`, `R47` or `470 ohm`; a resistor with no value LoomWright can read is taken as 1 kΩ, and says so under its **Value** field. With the engine off, the alternator's **D+ / IND** terminal sinks current to earth, so a charge warning lamp wired from the ignition feed to D+ lights with the ignition on and goes out when you set the alternator to **Engine running**.
+
+**Time runs in the live test.** A **Flasher unit** set to **Flashing** switches its output on and off, so the lamps it feeds flash. The figures in the Properties pane are for the on beat. A flasher with nothing switched on through it does nothing.
+
+A **Timer / delay relay** follows its **Delay** (such as `30s`, `2 min` or `500ms`) in the way its **Type** says:
+
+| Type | What the relay does |
+| --- | --- |
+| On for the delay, then off | Pulls in when its trigger is powered and drops out once the delay has passed, as a glow plug timer or a heated screen timer does. Switch the trigger off and on again to start it again. |
+| On after the delay | Pulls in once its trigger has been powered for the delay. |
+| Stays on for the delay after the trigger goes off | Pulls in with its trigger, and stays in for the delay after the trigger has gone, as a courtesy light delay does. |
+
+While a timer is running, **Working now** shows the time it has left. **Reset all** also resets the timers.
 
 ### What you see
 
@@ -95,6 +116,24 @@ Fuse boxes always pass power to every way; to test a blown fuse, use separate fu
 - If a position connects a supply straight to earth, a **Short circuit** warning names the supply.
 - Switches show their position under them on the sheet.
 - Each running load with a current or wattage shows its volts and amps beside it, such as `12.3 V · 4.5 A`. See [Volts and amps](#volts-and-amps).
+- A fuse carrying more than 80% of its rating shows its current and rating beside it, such as `F3: 12.4 A / 10 A`: amber above 80%, red when it is over its rating and would blow.
+
+### What would make it run
+
+**Click a load that is not running** and LoomWright works out the fewest changes that would run it, from the positions the parts are in now: which switches to move, which blown fuses to mend. They are listed at the top of the Properties pane. **Make these changes** sets them, and lights up the load's current path. A push button or other position that springs back is marked *(springs back)*: it is pressed for a moment and let go, as you would press it, so a circuit that holds itself in (a motor starter, say) stays running and one that does not stops again. Tick **Hold push buttons and sprung positions in** first to keep it pressed.
+
+LoomWright tries up to three changes at once. If none of them runs the load, it says so: check that the load has a feed and an earth, or use **Fault finding** for a step-by-step test. If the project has no battery, power supply or other source at all, the live test says that at the top of the pane. A load held off by a timer relay that has run out is named as that.
+
+Sometimes nothing can run a load because its feed, or the coil of a relay that switches it, goes through a part LoomWright cannot see inside. It then names that part: a **custom component with no switch positions** (a key switch drawn as a custom part, say), or a **control module**. Where several such parts would each do, it names the likeliest: a custom component before a module, and a part named as a switch before one that is not. Where two or more are in the way one after the other, such as a column stalk fed from a key switch, it names them all and says that all of them are needed. Click a name to go to it. For a custom switch, give it its positions in the component builder, from its documentation, and the circuits behind it come to life. See [Component builder](09-component-builder.md).
+
+A **Control module / ECU** that is really a switch, such as a hazard switch or a column stalk drawn as a box of named pins, can be made to work without redrawing it. Select it and fill in **Switch positions** in the Properties pane, one position per line, in the same way as in the component builder: `Left: IN-OUT L`. Pins can be written by name or by id (`L1`, `R2`).
+
+### Current flow and current paths
+
+- Tick **Show current flow** under **Current** in the Properties pane to see moving dashes along every wire carrying current, in the direction the current flows: out of the supply, through the load and back to earth. The more amps, the faster they move. LoomWright remembers the choice. If your computer is set to reduce motion, the dashes stand still.
+- **Click a running load or a pulled-in relay** on the sheet, or its name under **Working now** or in **Voltage at each load**, to light up the path its current takes: the feed from the supply through fuses, switches and relay contacts, and the earth back to the supply. When a relay is on that path, the circuit that powers its coil lights up too, so you can see everything that makes the load run. For a relay, the path is that of its coil. Everything else is dimmed, and the path stays lit while a flasher flashes. Click the load again, or **Clear path**, to go back.
+- A load with no current or wattage set is given a small nominal current for the flow and the path, so its wires still show. Its volts and amps are still listed as **no rating**.
+- **Mains parts** (a three-phase motor, a light, a socket, a cooker) can be clicked in the same way. Volts and amps are worked out for battery and other DC circuits only, so a mains part shows the way its supply reaches it, through the isolators, breakers and contactors on the way, with the control circuit of any contactor. Clicked while it is off, it is told what would make it run, such as pressing the start button.
 
 **Reset all** puts every part back to its starting position. **Stop test**, or <kbd>Esc</kbd>, ends the test.
 

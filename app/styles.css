@@ -192,6 +192,7 @@ kbd { font: 11.5px var(--sans); color: var(--muted); }
 .kv b { font-family: var(--mono); font-weight: 500; text-align: right; }
 .callout { border-radius: var(--r); padding: 6px 8px; font-size: 12px; border: 1px solid transparent; text-align: left; }
 .callout.warn { background: var(--warn-bg); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
+.callout.note { background: var(--accent2); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
 .callout.ok { background: var(--ok-bg); color: var(--ok); }
 .src-url { word-break: break-all; overflow-wrap: anywhere; }
 button.callout { cursor: pointer; width: 100%; }
@@ -283,6 +284,10 @@ table.data tr.group td { background: var(--raise); font-weight: 600; }
 .b-stage svg { width: 100%; height: 100%; display: block; touch-action: none; user-select: none; }
 .b-side { padding: 10px 12px; display: grid; gap: 12px; align-content: start; }
 .b-side .fld { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+.recent-list { display: grid; gap: 4px; max-height: 50vh; overflow: auto; margin-bottom: 10px; }
+.recent-list button { display: grid; gap: 1px; text-align: left; border: 1px solid var(--line); background: var(--panel); color: inherit; border-radius: var(--r); padding: 6px 9px; cursor: pointer; font: inherit; }
+.recent-list button:hover { border-color: var(--accent); background: var(--accent2); }
+.recent-list span { font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
 .b-list { display: grid; gap: 2px; max-height: 170px; overflow: auto; }
 .b-list button { text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 3px; padding: 2px 7px; cursor: pointer; font-family: var(--mono); font-size: 11.5px; }
 .b-list button.on { border-color: var(--accent); background: var(--accent2); }
@@ -548,3 +553,14 @@ html.work-dark :is(#canvas, #b-svg) [fill="#000"][fill-opacity] { fill: #fff; }
 html.work-dark :is(#canvas, #b-svg) :is([stroke="#eef0f2"], [stroke="#f1f3f1"]) { stroke: #25282c; }
 html.work-dark :is(#canvas, #b-svg) :is([stroke="#dde1e6"], [stroke="#dfe4e0"]) { stroke: #30343a; }
 html.work-dark :is(#canvas, #b-svg) [stroke="#9aa3ab"] { stroke: #5d646b; }
+/* "Working…" cover while a long report is made, so the window does not look frozen */
+.busy-cover { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .18); cursor: progress; }
+.busy-cover > div { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); padding: 12px 18px; font-size: 13px; }
+/* live test current flow: dashes move along the wire in the direction of the current */
+.lw-flow { animation: lw-flow 1s linear infinite; }
+@keyframes lw-flow { to { stroke-dashoffset: -20; } }
+@media (prefers-reduced-motion: reduce) { .lw-flow { animation: none; } }
+
+/* live test: the controls of other sheets, folded away on a big project */
+#inspector details[data-testmore] > summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 4px 0; user-select: none; }
+#inspector details[data-testmore][open] > summary { margin-bottom: 4px; }

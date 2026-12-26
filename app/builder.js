@@ -45,6 +45,7 @@
     root.hidden = false;
     wire();
     renderAll();
+    root.focus({ preventScroll: true });
   }
   function close() { root.hidden = true; root.innerHTML = ''; }
 
@@ -100,9 +101,16 @@
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && selected) { e.preventDefault(); removeSelected(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $('#b-undo').click(); return; }
-    if (e.key === 'Escape') { tool = 'select'; temp = null; renderAll(); return; }
-    const t = TOOLS.find((x) => x[2].toLowerCase() === e.key.toLowerCase());
-    if (t && !e.ctrlKey && !e.metaKey) { tool = t[0]; renderAll(); }
+    if (e.key === 'Escape') {
+      // first Esc drops the tool or selection; on an idle builder it closes, unless there are changes to lose
+      if (tool === 'select' && !temp && !selected) {
+        if (!history.length) close(); else window.LoomEditor.toast(t('Unsaved changes: click Save, or Cancel to close without saving.'));
+        return;
+      }
+      tool = 'select'; temp = null; selected = null; renderAll(); return;
+    }
+    const hit = TOOLS.find((x) => x[2].toLowerCase() === e.key.toLowerCase());
+    if (hit && !e.ctrlKey && !e.metaKey) { tool = hit[0]; renderAll(); }
   }
 
   /* ----- geometry ----- */
@@ -262,6 +270,15 @@
       const count = {}; comp.inside.parts.forEach((x) => { const nm = T((L.LIBRARY[x.type] || {}).name || x.type); count[nm] = (count[nm] || 0) + 1; });
       h += `<div class="fields"><h3>${T('Inside this component')}</h3><p class="muted" style="margin:0;font-size:12px">${esc(Object.entries(count).map(([k, v]) => `${v} × ${k}`).join(', '))}. ${T('Trace, live test and fuse loads go through them. They stay linked to their pins when you rename a pin.')}</p></div>`;
     }
+    // switch positions: a key switch or multi-position switch made here works in trace and live test
+    {
+      const pins = new Set(comp.pins.map((p) => String(p.id)));
+      const bad = [...new Set((comp.positions || []).flatMap((x) => x.joins.flat()).filter((id) => !pins.has(String(id))))];
+      const text = comp._posText != null ? comp._posText : positionsText(comp.positions);
+      h += `<div class="fields"><h3>${T('Switch positions')}</h3>
+        <label class="fld"><span>${T('One position per line as')} <code>${T('name')}: 1-2, 1-3</code>. ${T('The first line is where it rests. Add (spring) after the name of a position that springs back, such as Start. Leave empty if it is not a switch.')}</span><textarea id="bc-pos" data-c="positions" rows="4" placeholder="${T('Off:')}&#10;${T('Ignition')}: 5-1&#10;${T('Start')}: 5-1, 5-4">${esc(text)}</textarea></label>
+        ${bad.length ? `<div class="callout warn">${T('No pin with this id:')} ${esc(bad.join(', '))}</div>` : (comp.positions || []).length === 1 ? `<div class="callout warn">${T('A switch needs at least two positions.')}</div>` : ''}</div>`;
+    }
     const dupIds = comp.pins.map((p) => p.id).filter((id, i, a) => a.indexOf(id) !== i);
     h += `<div class="fields"><h3>${T('Pins')} (${comp.pins.length})</h3>${dupIds.length ? `<div class="callout warn">${T('Pin ids must be unique:')} ${esc(dupIds.join(', '))}</div>` : ''}${comp.pins.length ? `<div class="b-list">${comp.pins.map((p, i) => `<button data-pick="pin:${i}" class="${selected && selected.kind === 'pin' && selected.i === i ? 'on' : ''}">${esc(p.id)} · ${esc(p.n || '')} (${p.x}, ${p.y})</button>`).join('')}</div>` : `<p class="muted" style="margin:0;font-size:12px">${T('Use the Pin tool and click on the edge of the symbol where wires should attach.')}</p>`}</div>`;
     h += `<div class="fields"><h3>${T('Shapes')} (${comp.shapes.length})</h3><div class="b-list">${comp.shapes.map((s, i) => `<button data-pick="shape:${i}" class="${selected && selected.kind === 'shape' && selected.i === i ? 'on' : ''}">${T(s.t)}${s.t === 'text' ? ' “' + esc(s.text) + '”' : ''}</button>`).join('')}</div></div>`;
@@ -283,6 +300,7 @@
     if (t.dataset.c) {
       const k = t.dataset.c;
       if (k === 'w' || k === 'h') { const v = Math.max(20, Math.round((parseInt(t.value, 10) || 20) / 20) * 20); if (t.value !== '' && e.type === 'input') comp[k] = v; }
+      else if (k === 'positions') { comp._posText = t.value; comp.positions = parsePositions(t.value, comp.pins); }
       else if (k === 'props') { const had = new Map((comp.props || []).map((x) => [x.k, x])); comp.props = t.value.split('\n').map((line) => { const i = line.indexOf('='); const key = (i < 0 ? line : line.slice(0, i)).trim().replace(/[^A-Za-z0-9_]/g, '_'); return key ? { ...(had.get(key) || {}), k: key, l: (had.get(key) || {}).l || key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' '), d: i < 0 ? '' : line.slice(i + 1).trim() } : null; }).filter(Boolean); }
       else comp[k] = t.value;
       renderCanvas(); return;
@@ -318,6 +336,8 @@
     selected = null; renderAll();
   }
 
+  const positionsText = (list) => L.positionsText(list), parsePositions = (text, pins) => L.parsePositions(text, pins);
+
   /* Pins renamed and pins taken away since the component was last saved. */
   function pinChanges() {
     const map = {}, kept = new Set();
@@ -336,6 +356,10 @@
       const ins = JSON.parse(JSON.stringify(comp.inside)), gone = new Set(removed);
       ins.links = (ins.links || []).map((l) => l.map((e) => (map[e] != null ? map[e] : e))).filter((l) => !l.some((e) => gone.has(e)));
       d.inside = ins;
+    }
+    if ((comp.positions || []).length >= 2) {
+      const gone = new Set(removed);
+      d.positions = comp.positions.map((x) => ({ name: x.name, joins: x.joins.map((j) => j.map((e) => (map[e] != null ? map[e] : e))).filter((j) => !j.some((e) => gone.has(e))), ...(x.spring ? { spring: true } : {}) }));
     }
     if (comp.tags) d.tags = comp.tags;
     if (comp.partial) d.partial = comp.partial;

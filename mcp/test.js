@@ -48,6 +48,12 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
     shapes: [{ t: 'rect', x: 10, y: 0, width: 100, h: 80, rx: 4 }, { t: 'text', x: 60, y: 44, text: 'SWITCH PANEL', size: 8, weight: 600 }, { t: 'line', x1: 0, y1: 20, x2: 10, y2: 20 }, { t: 'line', x1: 110, y1: 20, x2: 120, y2: 20 }, { t: 'line', x1: 110, y1: 40, x2: 120, y2: 40 }, { t: 'line', x1: 110, y1: 60, x2: 120, y2: 60 }],
     pins: [{ id: 'B+', x: 0, y: 20, name: 'Feed' }, { id: '1', x: 120, y: 20 }, { id: '2', x: 120, y: 40 }, { id: '3', x: 120, y: 60 }],
   }));
+  // a custom switch with positions works in the live test
+  console.log(await call('define_component', { path: 'test-horns', name: 'Key switch', prefix: 'S', left: [{ id: '5', name: 'Feed' }], right: [{ id: '1', name: 'Run' }, { id: '4', name: 'Start' }],
+    positions: [{ name: 'Off', joins: [] }, { name: 'Run', joins: [['5', '1']] }, { name: 'Start', joins: [['5', '1'], ['5', '4']], spring: true }] }));
+  try { await call('define_component', { name: 'Bad key', left: [{ id: '5' }], right: [{ id: '1' }], positions: [{ name: 'Off', joins: [] }, { name: 'On', joins: [['5', '9']] }] }); throw new Error('bad position pin accepted'); } catch (e) { if (!/not a pin/.test(e.message)) throw e; }
+  console.log(await call('add_part', { path: 'test-horns', type: 'c_key_switch', ref: 'S9' }));
+  if (!/S9: \[Off\] \| Run \| Start/.test(await call('test_circuit', { path: 'test-horns' }))) throw new Error('custom switch positions not listed');
   const lib = JSON.parse(fs.readFileSync(path.join(dir, 'library.json'), 'utf8'));
   if (!lib.parts.some((x) => x.id === 'c_switch_panel_3_way')) throw new Error('component not saved to library');
   if (!/c_switch_panel_3_way/.test(await call('list_components', { search: 'switch panel' }))) throw new Error('library component not listed');
@@ -86,6 +92,8 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
   const on = expect(await call('test_circuit', { path: 'test-horns', set: { S1: 1 } }), /Running: .*B1/, 'horn runs with the button pressed');
   console.log(on);
   expect(await call('test_circuit', { path: 'test-horns', set: { S1: 1, F1: 'Blown' } }), /Running: nothing/, 'blown fuse stops the horn');
+  expect(await call('test_circuit', { path: 'test-horns', explain: ['B1'] }), /B1: not running\. It would run with S1=/, 'explains what would run the horn');
+  expect(await call('test_circuit', { path: 'test-horns', set: { S1: 1 }, after_seconds: 5, explain: ['B1'] }), /After 5 s[\s\S]*B1: running\./, 'time passes and a running load is reported as running');
   const lb = expect(await call('load_budget', { path: 'test-horns' }), /F1 .*of 15 A/, 'load budget');
   console.log(lb);
   if ((lb.match(/F1 \(/g) || []).length !== 1) throw new Error('a fuse drawn on two sheets is listed twice');
@@ -126,6 +134,16 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
   const hc = expect(await call('check_diagram', { path: 'house', includeInfo: true }), /qualified electrician/, 'mains disclaimer with the checks');
   console.log(hc);
   expect(await call('report', { path: 'house', kind: 'circuits' }), /ring/, 'circuit schedule');
+  // time: a pulse timer relay drops out after its delay; a resistor in a lamp's return still lets it run
+  await call('create_diagram', { path: 'timer', title: 'Timer' });
+  for (const [type, ref, props] of [['battery', 'BAT1'], ['switch_spst', 'S1'], ['timer_relay', 'K1', { delay: '10s' }], ['lamp', 'H1'], ['resistor', 'R1', { value: '10R' }], ['ground_chassis', 'E1']]) await call('add_part', { path: 'timer', type, ref, ...(props ? { props } : {}) });
+  for (const [from, to] of [['BAT1:+', 'S1:1'], ['S1:2', 'K1:86'], ['K1:85', 'E1:G'], ['BAT1:+', 'K1:30'], ['K1:87', 'H1:1'], ['H1:2', 'R1:1'], ['R1:2', 'E1:G'], ['BAT1:-', 'E1:G']]) await call('add_wire', { path: 'timer', from, to, colour: 'red', gauge: 1 });
+  expect(await call('test_circuit', { path: 'timer', set: { S1: 'Closed' }, after_seconds: 4 }), /Timers still running: K1 6 s left[\s\S]*Running: H1/, 'timer still running after 4 s, lamp on through its resistor');
+  expect(await call('test_circuit', { path: 'timer', set: { S1: 'Closed' }, after_seconds: 12, explain: ['H1'] }), /Running: nothing[\s\S]*H1: not running although its switches are set/, 'timer has dropped out after 12 s');
+  // a push button is named as a position that springs back; a lamp behind a control module is put down to the module
+  for (const [type, ref] of [['switch_push_no', 'S2'], ['lamp', 'H2'], ['module', 'A1'], ['lamp', 'H3']]) await call('add_part', { path: 'timer', type, ref });
+  for (const [from, to] of [['BAT1:+', 'S2:1'], ['S2:2', 'H2:1'], ['H2:2', 'E1:G'], ['BAT1:+', 'A1:L1'], ['A1:R1', 'H3:1'], ['H3:2', 'E1:G']]) await call('add_wire', { path: 'timer', from, to, colour: 'red', gauge: 1 });
+  expect(await call('test_circuit', { path: 'timer', explain: ['H2', 'H3'] }), /H2: not running\. It would run with S2=Closed \(a position that springs back when let go\)[\s\S]*H3: not running, and no switch setting runs it\. It would run if A1 passed power\. A control module is not simulated/, 'sprung positions and blind modules are explained');
   // factory
   console.log(await call('create_diagram', { path: 'panel', title: 'Panel' }));
   await call('project_settings', { path: 'panel', projectType: 'factory' });

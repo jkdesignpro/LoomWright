@@ -26,6 +26,7 @@ In a **web browser**, a page is not allowed to write to a file it opened. In Chr
 ## Opening files
 
 - **File › Open** (<kbd>Ctrl</kbd>+<kbd>O</kbd>) opens a `.loom` file in a new tab.
+- **File › Open recent** lists the last twelve files you opened or saved in the desktop app, newest first. Click one to open it. A file that has been moved or deleted is taken off the list. **Clear list** empties it.
 - On Windows and Linux, double-clicking a `.loom` file opens it in LoomWright.
 - **File › Open example project** opens the Defender example.
 
@@ -46,12 +47,12 @@ Besides your project files, LoomWright keeps a few things of its own on this com
 
 | What | Where it is kept |
 | --- | --- |
-| The projects you had open, including unsaved changes | The app's own storage. They reopen next time you start LoomWright. |
+| The projects you had open, including unsaved changes | The app's own storage, and in the desktop app also a file called `autosave.json` in its data folder, written a moment after each change. They reopen next time you start LoomWright. |
 | Save points (copies of each project at points in time) | The app's own storage. See [Save points](22-revisions-and-save-points.md#save-points). |
 | My components, My blocks and your saved palette of colours | A file called `library.json` in the desktop app's data folder, or the browser's storage when running in a browser. |
 | Language, theme and similar settings | The app's own storage. |
 
-The projects LoomWright remembers are a safety net in case the computer or the program stops unexpectedly. They are not a substitute for saving: save your work to a `.loom` file, and keep a copy somewhere else.
+The projects LoomWright remembers are a safety net in case the computer or the program stops unexpectedly. They are not a substitute for saving: save your work to a `.loom` file, and keep a copy somewhere else. If LoomWright cannot keep this backup (for example the browser's storage is full), it says so once: save your work then.
 
 ## Where the desktop app keeps its data
 

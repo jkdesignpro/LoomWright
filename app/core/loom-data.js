@@ -248,10 +248,74 @@
   // load: pins of a consumer; earthPins identify its return side.
   const PROTECT = ['fuse', 'fuse_maxi', 'fusible_link', 'breaker'];
   function seq(n, f) { return Array.from({ length: n }, (_, i) => f(i)); }
+  /* Switch positions as text, one per line: "Name: 1-2, 1-3". "(spring)" after the name marks a position
+     that springs back when let go, such as Start on a key switch. A pin may be written by its id or its
+     name, and may itself hold a dash: each pair is split where both halves are pins. */
+  function positionsText(list) {
+    return (list || []).map((x) => `${x.name}${x.spring ? ' (spring)' : ''}:${x.joins.length ? ' ' + x.joins.map((j) => j.join('-')).join(', ') : ''}`).join('\n');
+  }
+  function parsePositions(text, pins) {
+    const ids = new Map(), names = new Map();
+    (pins || []).forEach((p) => { const id = String(p && p.id != null ? p.id : p); ids.set(id, id); if (p && p.n) { const n = String(p.n).trim().toLowerCase(); if (n && !names.has(n)) names.set(n, id); } });
+    const idOf = (s) => ids.get(s) || names.get(s.toLowerCase()) || null;
+    // one entry of a position: "5-1", "BAT to IGN", or a run such as "5-1-3", which joins all three. A dash may
+    // be part of a pin's own id, so the entry is cut at the dashes that leave a known pin on each side.
+    const chain = (str, depth) => {
+      if (idOf(str)) return [idOf(str)];
+      if (depth > 8) return null;
+      // the longest pin first, so that "IGN-1-2" is IGN-1 to 2 where there is a pin IGN-1
+      for (let i = str.lastIndexOf('-'); i > 0; i = str.lastIndexOf('-', i - 1)) {
+        const a = idOf(str.slice(0, i).trim()), rest = a && chain(str.slice(i + 1).trim(), depth + 1);
+        if (rest) return [a, ...rest];
+      }
+      return null;
+    };
+    const pairs = (s) => {
+      s = s.trim().replace(/\s+to\s+|\s*[–—]\s*/gi, '-');
+      const run = s ? chain(s, 0) : null;
+      if (run && run.length > 1) return run.slice(1).map((x, i) => [run[i], x]);
+      // a pin that is not there: keep what was written, so that it can be pointed out
+      const bits = s.split('-').map((x) => x.trim()).filter(Boolean).map((x) => idOf(x) || x);
+      return bits.slice(1).map((x, i) => [bits[i], x]);
+    };
+    return String(text || '').split('\n').map((line) => {
+      const i = line.indexOf(':');
+      let name = (i < 0 ? line : line.slice(0, i)).trim();
+      const spring = /\((spring|springs back|sprung|momentary)\)\s*$/i.test(name);
+      if (spring) name = name.replace(/\s*\([^)]*\)\s*$/, '').trim();
+      if (!name) return null;
+      return { name, joins: i < 0 ? [] : line.slice(i + 1).split(/[,;]/).flatMap(pairs).filter((j) => j[0] && j[1]), ...(spring ? { spring: true } : {}) };
+    }).filter(Boolean);
+  }
+  /* For positions that spring back: where each goes when let go (the nearest position before it that stays put). */
+  function springMap(pos) {
+    const out = {};
+    pos.forEach((x, i) => {
+      if (!x.spring) return;
+      let back = -1;
+      for (let j = i - 1; j >= 0 && back < 0; j--) if (!pos[j].spring) back = j;
+      for (let j = i + 1; j < pos.length && back < 0; j++) if (!pos[j].spring) back = j;
+      if (back >= 0) out[i] = back;
+    });
+    return Object.keys(out).length ? out : null;
+  }
   function behaviour(doc, p) {
     const r = Loom.resolved(doc, p), ids = r.pins.map((x) => x.id), t = p.type;
     const B = { links: [], switched: null, kind: 'other', states: null };
     const pr = r.props || {};
+    // a custom switch (key switch, multi-position switch): def.positions = [{ name, joins: [[pin, pin], ...] }, ...],
+    // the first position (or def.positionDefault) is where it rests
+    // a control module drawn for a switch whose insides are known (a hazard switch, a column stalk) takes them as a field
+    const pos = r.def && r.def.custom && Array.isArray(r.def.positions) ? r.def.positions.filter((x) => x && x.name != null)
+      : t === 'module' && pr.positions ? parsePositions(pr.positions, r.pins) : null;
+    if (pos && pos.length >= 2) {
+      const ok = new Set(ids);
+      B.kind = 'switch'; B.states = pos.map((x) => String(x.name));
+      B.def = Math.max(0, Math.min(pos.length - 1, parseInt(r.def && r.def.positionDefault, 10) || 0));
+      B.spring = springMap(pos);
+      B.switched = (s) => ((pos[s] || {}).joins || []).filter((j) => Array.isArray(j) && ok.has(String(j[0])) && ok.has(String(j[1]))).map((j) => [String(j[0]), String(j[1])]);
+      return B;
+    }
     if (r.def && r.def.inside) return B; // a custom part built from real parts: those parts carry the behaviour (insideParts)
     if (t === 'splice') return B;
     if (t === 'busbar') { B.links = ids.slice(1).map((id) => [ids[0], id]); B.kind = 'wiring'; return B; }
@@ -261,28 +325,32 @@
     if (t === 'shunt' || t === 'ammeter') { B.links = t === 'shunt' ? [['BAT', 'LOAD']] : [['+', '-']]; B.kind = 'wiring'; return B; }
     if (/^ground|earth_stud/.test(t)) { B.kind = 'earth'; return B; }
     if (t === 'battery' || t === 'battery_aux') { B.kind = 'source'; B.source = '+'; B.ret = '-'; return B; }
-    if (t === 'alternator') { B.kind = 'source'; B.source = 'B+'; B.ret = '-'; B.states = ['Engine off', 'Engine running']; B.sourceWhen = (s) => s === 1; return B; }
+    // with the engine stopped, D+ sinks the charge warning lamp's current to earth through the field winding
+    if (t === 'alternator') { B.kind = 'source'; B.source = 'B+'; B.ret = '-'; B.states = ['Engine off', 'Engine running']; B.sourceWhen = (s) => s === 1; B.pass = (s) => (s === 1 ? [] : [['D+', null, 4]]); return B; }
+    if (t === 'resistor' && ids.length === 2) { const ohms = parseOhms(pr.value); B.pass = () => [[ids[0], ids[1], ohms > 0 ? ohms : 1000]]; return B; }
     if (t === 'solar') { B.kind = 'source'; B.source = '+'; B.ret = '-'; B.states = ['Dark', 'Sun']; B.sourceWhen = (s) => s === 1; return B; }
     if (t === 'dcdc') { B.kind = 'converter'; B.input = 'IN'; B.output = 'OUT'; B.enable = 'IGN'; B.ret = 'GND'; return B; }
     if (PROTECT.includes(t)) { B.kind = 'protect'; B.states = ['OK', 'Blown']; B.switched = (s) => (s === 1 ? [] : [['1', '2']]); B.rating = parseAmps(pr.rating); return B; }
-    if (t === 'fuse_box') { B.kind = 'protect'; B.switched = () => ids.filter((x) => x !== 'IN').map((x) => ['IN', x]); return B; }
+    // a fuse box: every fuse good, or one of them blown (B.ways lists the output pin of each fuse, in the order of the states)
+    if (t === 'fuse_box') { const ways = ids.filter((x) => x !== 'IN'); B.kind = 'protect'; B.ways = ways; B.states = ['All fuses OK', ...ways.map((w) => `Fuse ${w} blown`)]; B.switched = (s) => ways.filter((_, i) => i !== s - 1).map((x) => ['IN', x]); return B; }
     if (t === 'isolator') { B.kind = 'switch'; B.states = ['Off', 'On']; B.def = 1; B.switched = (s) => (s ? [['1', '2']] : []); return B; }
-    if (['switch_spst', 'switch_push_no', 'switch_pressure', 'switch_temp'].includes(t)) { B.kind = 'switch'; B.states = ['Open', 'Closed']; B.switched = (s) => (s ? [['1', '2']] : []); return B; }
-    if (t === 'switch_push_nc') { B.kind = 'switch'; B.states = ['Closed', 'Pressed (open)']; B.switched = (s) => (s ? [] : [['1', '2']]); return B; }
+    // B.spring: positions that spring back when let go, and where they go back to
+    if (['switch_spst', 'switch_push_no', 'switch_pressure', 'switch_temp'].includes(t)) { B.kind = 'switch'; B.states = ['Open', 'Closed']; B.switched = (s) => (s ? [['1', '2']] : []); if (t === 'switch_push_no') B.spring = { 1: 0 }; return B; }
+    if (t === 'switch_push_nc') { B.kind = 'switch'; B.states = ['Closed', 'Pressed (open)']; B.switched = (s) => (s ? [] : [['1', '2']]); B.spring = { 1: 0 }; return B; }
     if (t === 'switch_door') { B.kind = 'switch'; B.states = ['Door shut', 'Door open']; B.earthWhen = (s) => s === 1; return B; }
     if (t === 'switch_spdt') { B.kind = 'switch'; B.states = ['Position 1', 'Position 2']; B.switched = (s) => [['C', s ? '2' : '1']]; return B; }
     if (t === 'switch_dpdt') { B.kind = 'switch'; B.states = ['Position A', 'Position B']; B.switched = (s) => (s ? [['C1', '1B'], ['C2', '2B']] : [['C1', '1A'], ['C2', '2A']]); return B; }
     if (t === 'switch_rocker_lit') { B.kind = 'switch'; B.states = ['Off', 'On']; B.switched = (s) => (s ? [['2', '3']] : []); B.lamp = ['7', '8']; return B; }
     if (t === 'contura') { B.kind = 'switch'; B.states = ['Down', 'Off', 'Up']; B.def = 1; B.switched = (s) => (s === 0 ? [['2', '3'], ['5', '6']] : s === 2 ? [['2', '1'], ['5', '4']] : []); B.lamp = ['7', '8']; return B; }
     if (t === 'switch_rotary') { const n = parseInt(pr.positions, 10) || 3; B.kind = 'switch'; B.states = ['Off', ...seq(n, (i) => 'Position ' + (i + 1))]; B.switched = (s) => (s ? [['C', String(s)]] : []); return B; }
-    if (t === 'ignition_switch') { B.kind = 'switch'; B.states = ['0 Off', 'I Accessory', 'II Ignition', 'III Start']; B.switched = (s) => [s === 1 || s === 2 ? ['30', '75'] : null, s >= 2 ? ['30', '15'] : null, s === 3 ? ['30', '50'] : null].filter(Boolean); return B; }
-    if (t === 'relay4' || t === 'timer_relay') { B.kind = 'relay'; B.coil = ['86', '85']; B.contacts = (on) => (on ? [['30', '87']] : []); B.rating = parseAmps(pr.rating) || 30; return B; }
+    if (t === 'ignition_switch') { B.kind = 'switch'; B.states = ['0 Off', 'I Accessory', 'II Ignition', 'III Start']; B.switched = (s) => [s === 1 || s === 2 ? ['30', '75'] : null, s >= 2 ? ['30', '15'] : null, s === 3 ? ['30', '50'] : null].filter(Boolean); B.spring = { 3: 2 }; return B; }
+    if (t === 'relay4' || t === 'timer_relay') { B.kind = 'relay'; B.coil = ['86', '85']; B.contacts = (on) => (on ? [['30', '87']] : []); B.rating = parseAmps(pr.rating) || 30; if (t === 'timer_relay') B.timer = { ms: parseDelay(pr.delay), mode: TIMER_MODES.includes(pr.mode) ? pr.mode : TIMER_MODES[0] }; return B; }
     if (t === 'relay5') { B.kind = 'relay'; B.coil = ['86', '85']; B.contacts = (on) => (on ? [['30', '87']] : [['30', '87a']]); B.rating = parseAmps(pr.rating) || 30; return B; }
     if (t === 'relay_6ra') { B.kind = 'relay'; B.coil = ['W1', 'W2']; B.contacts = (on) => (on ? [['C1', 'C2']] : []); B.rating = parseAmps(pr.rating) || 17; return B; }
-    if (t === 'fuse_box_lucas') { B.kind = 'protect'; B.switched = () => [['1', '2'], ['3', '4'], ['5', '6'], ['7', '8']]; B.multi = true; return B; }
+    if (t === 'fuse_box_lucas') { const fz = [['1', '2'], ['3', '4'], ['5', '6'], ['7', '8']]; B.kind = 'protect'; B.ways = fz.map((x) => x[1]); B.states = ['All fuses OK', ...fz.map((x) => `Fuse ${x[0]}-${x[1]} blown`)]; B.switched = (s) => fz.filter((_, i) => i !== s - 1); B.multi = true; return B; }
     if (t === 'relay_ssr') { B.kind = 'relay'; B.coil = ['3', '4']; B.contacts = (on) => (on ? [['1', '2']] : []); B.rating = parseAmps(pr.rating) || 40; return B; }
     if (t === 'vsr') { B.kind = 'switch'; B.states = ['Open', 'Combined']; B.switched = (s) => (s ? [['A', 'B']] : []); B.ret = 'GND'; return B; }
-    if (t === 'flasher') { B.kind = 'switch'; B.states = ['Off', 'Flashing (on)']; B.def = 1; B.switched = (s) => (s ? [['B', 'L']] : []); return B; }
+    if (t === 'flasher') { B.kind = 'switch'; B.states = ['Off', 'Flashing (on)']; B.def = 1; B.switched = (s) => (s ? [['B', 'L']] : []); B.flasher = true; return B; }
     if (t === 'diode' || t === 'zener' || t === 'led') { B.kind = t === 'led' ? 'load' : 'diode'; if (t === 'led') { B.power = ['A']; B.earth = ['K']; } B.anode = 'A'; B.cathode = 'K'; return B; }
     if (t === 'pdm') {
       const no = Math.max(1, parseInt(pr.outputs, 10) || 1), ni = Math.max(0, parseInt(pr.inputs, 10) || 0);
@@ -342,21 +410,43 @@
   // GND.2, G.3 and so on are the second and third ground pins of a board
   function isEarthPin(id) { return /^(-|−|31|31b|E|GND|G|K|85)(\.\d+)?$/i.test(String(id)) && String(id) !== 'G1'; }
   function isSupplyPin(r, id) { const pn = r.pins.find((x) => x.id === id); const s = (id + ' ' + ((pn && pn.n) || '')).toLowerCase(); return /\+|12v|24v|ign|supply|feed|batt|power|vcc|v\+|in\b|^1$|^l1/.test(s); }
+  /* A time as written on a timer: "30s", "500 ms", "2 min", "1.5"; plain numbers are seconds. In milliseconds. */
+  const TIMER_MODES = ['pulse', 'delay_on', 'delay_off'];
+  function parseDelay(v) {
+    const m = /([\d.]+)\s*(ms|s|sec|m|min)?/i.exec(String(v == null ? '' : v));
+    if (!m || isNaN(parseFloat(m[1]))) return 30000;
+    const n = parseFloat(m[1]), u = (m[2] || 's').toLowerCase();
+    return n * (u === 'ms' ? 1 : u === 'm' || u === 'min' ? 60000 : 1000);
+  }
+  /* A resistance as written: "470", "470R", "4k7", "1kΩ", "2.2 k", "1M", "0R1", "R47". In ohms, or null. */
+  function parseOhms(v) {
+    const s = String(v == null ? '' : v).replace(/ohms?|[\u03a9\u2126]/gi, '').replace(/\s+/g, '');
+    let m = /^(\d+)([RrkKmM])(\d+)$/.exec(s);
+    const mul = (u) => (u === 'k' || u === 'K' ? 1e3 : u === 'M' ? 1e6 : u === 'm' ? 1e-3 : 1);
+    if (m) return parseFloat(m[1] + '.' + m[3]) * mul(m[2]);
+    // R47 and k47 are 0.47 ohm and 470 ohm
+    m = /^([RrkKM])(\d+)$/.exec(s);
+    if (m) return parseFloat('0.' + m[2]) * mul(m[1]);
+    m = /^(\d+\.?\d*|\.\d+)([RrkKmM]?)$/.exec(s);
+    return m && !isNaN(parseFloat(m[1])) ? parseFloat(m[1]) * mul(m[2]) : null;
+  }
   function parseAmps(s) { const m = /([\d.]+)\s*A?/i.exec(String(s || '')); return m ? parseFloat(m[1]) : null; }
   /* Current a part draws, from its fields (amps, or watts at the system voltage). */
   function partCurrent(doc, p) {
     const pr = Loom.resolved(doc, p).props || {}, v = parseFloat((doc.settings || {}).volts) || 12;
-    if (pr.amps && /A/i.test(String(pr.amps)) && !/Ah/i.test(String(pr.amps))) return parseFloat(String(pr.amps)) || 0;
-    if (['load', 'motor', 'pump', 'compressor', 'fan', 'wiper_motor', 'winch'].includes(p.type) && pr.amps) return parseFloat(pr.amps) || 0;
+    // "0.4A", "400mA"; "5W", "1.2kW", "2 × 60W"
+    const ampsOf = (s) => (parseFloat(s) || 0) * (/\d\s*mA/.test(s) ? 0.001 : 1);
+    if (pr.amps && /A/i.test(String(pr.amps)) && !/Ah/i.test(String(pr.amps))) return ampsOf(String(pr.amps));
+    if (['load', 'motor', 'pump', 'compressor', 'fan', 'wiper_motor', 'winch'].includes(p.type) && pr.amps) return ampsOf(String(pr.amps));
     if (pr.watts) {
       const s = String(pr.watts), mul = /(\d+)\s*[×x*]\s*([\d.]+)/.exec(s);
-      const w = mul ? +mul[1] * parseFloat(mul[2]) : parseFloat(s);
+      const w = (mul ? +mul[1] * parseFloat(mul[2]) : parseFloat(s)) * (/\d\s*kW/i.test(s) ? 1000 : /\d\s*mW/.test(s) ? 0.001 : 1);
       if (w) return w / v;
     }
     if (p.current) return parseFloat(p.current) || 0;
     return 0;
   }
 
-  Object.assign(Loom, { TERMINALS, SERIES, addSeries, INSULATION, SLEEVING, seriesById, nearestWays, wireOD, bundleDiameter, suggestSleeve, behaviour, insideParts, partCurrent, parseAmps, isEarthPin, PROTECT });
+  Object.assign(Loom, { TERMINALS, SERIES, addSeries, INSULATION, SLEEVING, seriesById, nearestWays, wireOD, bundleDiameter, suggestSleeve, behaviour, insideParts, partCurrent, parseAmps, parseOhms, parseDelay, parsePositions, positionsText, TIMER_MODES, isEarthPin, PROTECT });
   return Loom;
 });

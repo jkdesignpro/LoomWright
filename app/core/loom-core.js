@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const VERSION = '0.4.2';
+  const VERSION = '0.5.0';
   const FORMAT = 'loomwright';
   const GRID = 10;
   const INK = '#1d2320';
@@ -303,13 +303,14 @@
   });
   def('timer_relay', {
     name: 'Timer / delay relay', cat: 'Relays & control', prefix: 'K', w: 80, h: 80,
-    props: [{ k: 'delay', l: 'Delay', d: '30s' }], sub: '{delay}',
+    props: [{ k: 'delay', l: 'Delay', d: '30s' }, { k: 'mode', l: 'Type', d: 'pulse', type: 'select', options: [['pulse', 'On for the delay, then off'], ['delay_on', 'On after the delay'], ['delay_off', 'Stays on for the delay after the trigger goes off']] }], sub: '{delay}',
     pins: [pin('30', 0, 20, '30 common'), pin('86', 0, 60, '86 trigger +'), pin('87', 80, 20, '87 output'), pin('85', 80, 60, '85 earth')],
     shapes: [...relayShapes(false), C(40, 40, 7, { w: 1.2 }), L(40, 40, 40, 35, { w: 1.2 }), L(40, 40, 44, 40, { w: 1.2 })],
   });
   def('module', {
     name: 'Control module / ECU', cat: 'Relays & control', prefix: 'U',
-    props: [{ k: 'left', l: 'Pins on left', d: 3, type: 'int', min: 0, max: 40 }, { k: 'right', l: 'Pins on right', d: 3, type: 'int', min: 0, max: 40 }, { k: 'names', l: 'Pin names (comma list, left then right)', d: '+12V,IGN,GND,OUT 1,OUT 2,CAN' }, { k: 'text', l: 'Text inside', d: 'ECU' }],
+    props: [{ k: 'left', l: 'Pins on left', d: 3, type: 'int', min: 0, max: 40 }, { k: 'right', l: 'Pins on right', d: 3, type: 'int', min: 0, max: 40 }, { k: 'names', l: 'Pin names (comma list, left then right)', d: '+12V,IGN,GND,OUT 1,OUT 2,CAN' }, { k: 'text', l: 'Text inside', d: 'ECU' },
+      { k: 'positions', l: 'Switch positions, if it is a switch (one per line, as Name: PIN-PIN, PIN-PIN)', d: '', type: 'textarea' }],
     gen(p) {
       const n = Math.max(1, p.left, p.right), h = n * 20 + 20, w = 140, names = String(p.names || '').split(',').map((s) => s.trim());
       const shapes = [R2(10, 0, 120, h, { rx: 4 }), T(70, h / 2 + 4, p.text || '', { size: 11, weight: 600 })];
@@ -666,6 +667,14 @@
     const d = partDef(doc, part.type);
     if (!d) return { w: 40, h: 40, pins: [], shapes: [R2(0, 0, 40, 40, { dash: '4 3' }), T(20, 24, '?', { size: 14 })], def: null };
     let props = { ...defaultProps(d), ...(part.props || {}) };
+    // whole-number fields (ways, pins…) are kept in range here too, so a hand-edited or
+    // add-on file with "8" or 1e9 cannot draw the wrong pins or hang the app
+    (d.props || []).forEach((pr) => {
+      if (pr.type !== 'int') return;
+      let n = parseInt(props[pr.k], 10);
+      if (!Number.isFinite(n)) n = pr.d;
+      props[pr.k] = Math.max(pr.min != null ? pr.min : 0, Math.min(pr.max != null ? pr.max : 64, n));
+    });
     if (d.derive) props = { ...props, ...d.derive(props) };
     if (d.gen) { const g = d.gen(props); return { ...g, def: d, props }; }
     return { w: d.w, h: d.h, pins: d.pins, shapes: d.shapes, def: d, props };
@@ -986,6 +995,15 @@
       const dash = tracers.length === 2 ? `4 8` : `6 6`;
       s += `<path d="${d}" fill="none" stroke="${t.hex}" stroke-width="${sw * 0.62}" stroke-dasharray="${dash}" stroke-dashoffset="${i * 6}" stroke-linejoin="round"/>`;
     });
+    // live test: moving dashes in the direction current flows, faster for more amps (CSS class lw-flow)
+    const fl = o.flow && o.flow.get(w.id);
+    if (fl) {
+      const fp = fl.dir < 0 ? pts.slice().reverse() : pts, fd = 'M' + fp.map((p) => `${p.x} ${p.y}`).join(' L');
+      const hex = String(main.hex || '#888').replace('#', ''), rgb = hex.length === 6 ? [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)) : [136, 136, 136];
+      const light = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114 > 160;
+      const dur = fl.amps >= 10 ? 0.35 : fl.amps >= 3 ? 0.6 : fl.amps >= 0.5 ? 1 : 1.6;
+      s += `<path d="${fd}" fill="none" stroke="${light ? '#262b28' : '#ffffff'}" stroke-opacity=".95" stroke-width="${Math.max(1.2, sw * 0.45)}" stroke-dasharray="2 8" stroke-linecap="round" stroke-linejoin="round" class="lw-flow" style="animation-duration:${dur}s" pointer-events="none"/>`;
+    }
     [pts[0], pts[pts.length - 1]].forEach((p) => { s += `<circle cx="${p.x}" cy="${p.y}" r="${Math.max(2.4, sw / 2 + 1)}" fill="#262b28"/>`; });
     if (edit || o.tag) s += `<path d="${d}" fill="none" stroke="transparent" stroke-width="${Math.max(12, sw + 8)}" data-wire="${w.id}" class="wirehit"/>`;
     return s + (dim ? '</g>' : '');

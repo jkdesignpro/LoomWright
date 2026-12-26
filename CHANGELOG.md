@@ -1,5 +1,88 @@
 # Changelog
 
+## 0.5.0
+
+**Fixes**
+- The build pack, PDF and voltage list no longer take minutes (and can no longer run out of memory)
+  on a big project. Finding the switch positions that run a load now only tries the switches that
+  can reach it: on a 14-sheet vehicle project, fault finding for every load went from about
+  200 seconds to about 3, with the same answers.
+- A whole-number field such as a fuse box's ways or an IC's pins is kept in range when the part is
+  drawn. A file edited by hand or by the Claude add-on with `"8"` or a huge number no longer draws
+  the wrong pins or hangs the app.
+
+**New**
+- Custom components can be switches: give them **Switch positions** in the component builder (or
+  `positions` in the Claude add-on's `define_component`). A key switch drawn as a custom part then
+  works in trace, the live test and fault finding. See *Component builder*.
+- New wires drawn to an earth in a vehicle project start in the standard's earth colour (black for
+  Lucas / Land Rover). A new design check notes earths in another colour, and flags a plain
+  earth-coloured wire that is not an earth.
+
+- **Live test: current paths and current flow.** Click a running load to light up the path its
+  current takes, from the supply through fuses, switches and relay contacts and back to earth, with
+  the circuits that power those relay coils. Tick *Show current flow* for moving dashes along every
+  wire carrying current, in its direction and faster for more amps.
+- **Time in the live test.** Flasher units flash the lamps they feed. A timer relay follows its delay,
+  and has a new **Type**: on for the delay then off (as before), on after the delay, or staying on for
+  the delay after its trigger goes off. The time left shows under *Working now*.
+- **Live test: what would make it run.** Click a load that is not running and LoomWright lists the
+  fewest switch and fuse changes that would run it, with a button to make them. If nothing can run it
+  because its feed goes through a custom component with no switch positions, or a control module,
+  it names that part.
+- **Live test: fuses near or over their rating** show their current and rating on the sheet, amber
+  above 80% and red when they would blow. Click a pulled-in relay to see the path of its coil.
+- **Resistors pass current** in the live test, the solver and fault finding. A lamp or LED with a
+  resistor in its feed or earth now runs. The alternator's D+ terminal sinks the charge warning lamp
+  with the engine off.
+- **Push buttons and sprung positions spring back** in the live test: hold the mouse button down on a
+  push button, or on a key switch for Start. Mark a position of your own switch with `(spring)`.
+- **Blow one fuse of a fuse box** in the live test by clicking it.
+- **A control module can be a switch.** Fill in its new *Switch positions* field and a hazard switch or
+  column stalk drawn as a module works in trace, the live test and fault finding.
+- **Tools › Load ratings** sets the rating of every load in one table, and can fill in typical LED
+  figures for lamps to check. Loads with no rating field of their own gain a *Current draw* field.
+- **Mains parts in the live test.** Click a three-phase motor, a light or a socket to see the way its
+  supply reaches it, or what would make it run. A push button that "what would make it run" presses
+  springs back, so a motor starter holds itself in as the real one does.
+- "What would make it run" now sees a load that is live on one pin and waits for a signal on another
+  (a starter motor), a lamp that earths through the alternator's D+, and two parts in the way one
+  after the other (a column stalk fed from a key switch); of several parts that would each do, it
+  names the likeliest.
+- The live test says when a project has no supply at all, lists what is running as links to each
+  current path, and leaves out the volts and amps tables where it has none to show (mains projects).
+- In the live test the answer to a click (a current path, or what would make a load run) is now at
+  the top of the Properties pane, and on a big project the controls of the sheet you are on come
+  first, with those of other sheets folded under *Other sheets*.
+- Switch positions can be written as a run of pins (`5-1-3`) and with semicolons; a control module's
+  *Switch positions* field points out a pin that does not exist.
+- Ratings written as `400mA` or `1.2kW` are read as that, and resistor values as `R47`.
+- The Claude add-on's `test_circuit` can let time pass (`after_seconds`) and explain why a load is not
+  running (`explain`); `define_component` positions can be marked `spring`.
+- **File › Open recent** in the desktop app.
+- The desktop app also keeps its backup of open projects and unsaved changes as a file, and
+  LoomWright says so if it cannot keep a backup at all.
+- The build pack and PDF show "Working…" while they are made, instead of the window looking frozen.
+- A new check finds a tracer the same colour as its wire.
+- <kbd>Esc</kbd> closes the component builder when nothing has changed.
+- A click-through test of the editor in a real browser now runs on every change.
+
+**Also fixed**
+- Export PDF ignored the *black and white* tick and used the project setting instead.
+- If the app's own storage was too full to hold every open tab, the next start could bring back only
+  one of them even though the desktop backup file held them all.
+
+**Updates**
+- Tauri 2.13 and the MCP SDK 1.32.3.
+
+## 0.4.2
+
+- Dark work area: a title bar button darkens the sheet only, separate from the window theme.
+- Custom components can contain real fuses and relays, so trace, the live test and fuse loads go
+  through them; editing a component keeps wires on renamed pins.
+- Lines in a custom part can be drawn as coloured wires, and pins can have a lead colour.
+- Importing or deleting a component updates the open project too.
+
 ## 0.4.1
 
 - The Mac app is now signed ad hoc. Apple Silicon Macs said the 0.4.0 app "is damaged and can't be

@@ -34,7 +34,7 @@ Pick a tool, then draw in the middle:
 | Pin (connection point) | <kbd>P</kbd> | Click on the edge of the symbol where a wire should attach. |
 
 - Shapes snap to a 5-unit grid. Pins snap to the 10-unit grid of the drawing, so wires line up with them, and stay inside the outline.
-- <kbd>Esc</kbd> goes back to **Select and move**.
+- <kbd>Esc</kbd> goes back to **Select and move** and clears the selection. Pressed again, it closes the builder if nothing has changed; with changes, use **Save** or **Cancel**.
 - <kbd>Delete</kbd> removes the selected shape or pin.
 - <kbd>Ctrl</kbd>+<kbd>Z</kbd>, or **Undo**, undoes the last change in the builder.
 
@@ -65,6 +65,23 @@ At the top of the right-hand panel:
 Text shapes can show fields too: a text of `{legend}` shows each part's own legend.
 
 The **Preview** shows the component as it will look on a sheet.
+
+## Switch positions
+
+A component you draw can be a switch, such as a key switch or a multi-position rotary switch. Under **Switch positions**, write one position per line: its name, a colon, then the pins it joins in that position, as pairs separated by commas. The first line is the position it rests in. For example, a key switch with a feed on pin 5:
+
+```
+Off:
+Run: 5-1
+Heat: 5-1, 5-2
+Start: 5-1, 5-4
+```
+
+Add `(spring)` after the name of a position that springs back when let go, such as `Start (spring): 5-1, 5-4`. In the live test it then stays in only while it is held, and goes back to the resting position before it. A pin can be written by its id or by its name. Three or more pins joined together can be written as one run, `5-1-3`, and the pairs can be separated by commas or semicolons. A pin that does not exist is pointed out under the field.
+
+Then trace, the live test and fault finding treat it like a built-in switch: in the live test, click it to step through its positions, or pick one in the Properties pane. A pair naming a pin the component does not have is shown in a warning and ignored. Leave the box empty if the component is not a switch.
+
+Take the positions from the switch's own documentation or by testing it with a meter: never guess which terminals a position joins.
 
 ## Saving
 

@@ -328,7 +328,26 @@
       if (g.status === 'too small') out.push({ level: 'warn', text: `${g.harness}: the bundle at ${g.label} is about ${g.diameter} mm but the hole is ${g.hole} mm.` });
       else if (g.status === 'tight') out.push({ level: 'info', text: `${g.harness}: the bundle at ${g.label} fills ${g.fill}% of the ${g.hole} mm hole. Leave room for sleeving and a spare wire.` });
     });
-    return out.concat(canChecks(project));
+    allWires(project).forEach(({ v, w }) => {
+      if (w.colour && (w.tracer === w.colour || w.tracer2 === w.colour)) out.push({ level: 'warn', rule: 'TRACER-SAME', wire: w.id, sheetId: v.sheet.id, text: `${w.name} has a tracer the same colour as the wire, so it cannot be seen. Pick another tracer colour or none.` });
+    });
+    return out.concat(canChecks(project), earthColourChecks(project));
+  }
+
+  /* Vehicle projects: earths in the earth colour of the chosen standard, and that colour kept
+     for earths. A plain earth-coloured wire that carries power is easy to mistake for an earth. */
+  function earthColourChecks(project) {
+    const type = (project.settings && project.settings.projectType) || 'vehicle', std = project.settings.standard || 'lr', conv = CONVENTION[std];
+    if (type !== 'vehicle' || !conv || !conv.earth) return [];
+    const B = Loom.buildNet(project, { switches: 'open', relays: 'open', protect: false }), earth = B.uf.find(Loom.EARTH);
+    const name = Loom.colourById(project, conv.earth).name.toLowerCase(), out = [];
+    allWires(project).forEach(({ v, w }) => {
+      if (!w.colour) return;
+      const onEarth = B.uf.find(key(v.sheet, w.from.part, w.from.pin)) === earth;
+      if (onEarth && w.colour !== conv.earth) out.push({ level: 'info', rule: 'EARTH-COLOUR', wire: w.id, sheetId: v.sheet.id, text: `${w.name} is an earth but is ${Loom.wireColourName(project, w).toLowerCase()}; earths are usually ${name} (${conv.why.earth}).` });
+      if (!onEarth && w.colour === conv.earth && !w.tracer) out.push({ level: 'warn', rule: 'EARTH-COLOUR', wire: w.id, sheetId: v.sheet.id, text: `${w.name} is plain ${name} but is not an earth. Plain ${name} is kept for earths (${conv.why.earth}); give it a tracer or another colour.` });
+    });
+    return out;
   }
   const baseValidate = Loom.validate;
   Loom.validate = function (d) {
@@ -338,6 +357,6 @@
     return d && d.sheet ? base.concat(extra.filter((c) => !c.sheetId || c.sheetId === d.sheet.id)) : base.concat(extra);
   };
 
-  Object.assign(Loom, { COLOUR_CONVENTIONS: CONVENTION, suggestColours, normaliseInventory, shoppingList, takeFromStock, BUILD_STEPS, buildProgress, setBuild, importBuildProgress, buildChecklistData, derating, harnessAmbient, grommetFill, wireGrommets, canChecks, planChecks });
+  Object.assign(Loom, { COLOUR_CONVENTIONS: CONVENTION, suggestColours, normaliseInventory, shoppingList, takeFromStock, BUILD_STEPS, buildProgress, setBuild, importBuildProgress, buildChecklistData, derating, harnessAmbient, grommetFill, wireGrommets, canChecks, planChecks, earthColourChecks });
   return Loom;
 });

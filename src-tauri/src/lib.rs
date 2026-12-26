@@ -174,6 +174,23 @@ fn save_user_library(app: AppHandle, contents: String) -> Result<(), String> {
     write_atomic(&p, contents.as_bytes())
 }
 
+/// A copy of the open tabs and their unsaved changes, kept beside My components so a crash or
+/// power cut does not lose work. The web view's own storage is small; this file is not.
+#[tauri::command]
+fn save_backup(app: AppHandle, contents: String) -> Result<(), String> {
+    let p = data_dir(&app)?.join("autosave.json");
+    write_atomic(&p, contents.as_bytes())
+}
+
+#[tauri::command]
+fn load_backup(app: AppHandle) -> Result<Option<String>, String> {
+    let p = data_dir(&app)?.join("autosave.json");
+    if !p.exists() {
+        return Ok(None);
+    }
+    fs::read_to_string(p).map(Some).map_err(|e| e.to_string())
+}
+
 /// Files the system has asked LoomWright to open and the editor has not taken yet:
 /// a .loom file passed on the command line (Windows and Linux file association),
 /// or one opened from Finder (macOS, which sends an "opened" event instead).
@@ -215,7 +232,9 @@ pub fn run() {
             load_user_library,
             save_user_library,
             opened_files,
-            app_info
+            app_info,
+            save_backup,
+            load_backup
         ])
         .build(tauri::generate_context!())
         .expect("error while starting LoomWright");

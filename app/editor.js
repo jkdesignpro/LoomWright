@@ -91,8 +91,25 @@
   function autosave() {
     stash();
     const pack = (tb) => ({ doc: tb.project, sheetId: tb.sheetId, file: { path: tb.file.path, name: tb.file.name }, dirty: tb.dirty });
-    try { localStorage.setItem(AUTOSAVE, JSON.stringify({ tabs: tabs.map(pack), active })); }
-    catch (e) { try { localStorage.setItem(AUTOSAVE, JSON.stringify({ tabs: [pack(tabs[active])], active: 0 })); } catch (e2) { /* storage unavailable */ } }
+    const at = Date.now(), text = JSON.stringify({ tabs: tabs.map(pack), active, at });
+    let kept = true;
+    try { localStorage.setItem(AUTOSAVE, text); }
+    catch (e) {
+      // too big for the web view's storage: keep the tab being worked on, marked as only part of the set
+      kept = false;
+      try { localStorage.setItem(AUTOSAVE, JSON.stringify({ tabs: [pack(tabs[active])], active: 0, at, partial: true })); } catch (e2) { /* storage full or unavailable */ }
+    }
+    // the desktop app also keeps the whole set as a file, a moment after the last change
+    if (PF.canBackup) {
+      clearTimeout(autosave.timer);
+      autosave.timer = setTimeout(() => PF.saveBackup(text).then((ok) => { if (!ok) backupWarning(); }), 1500);
+    } else if (!kept && tabs.some((tb) => tb.dirty)) backupWarning();
+  }
+  /* Said once a session: unsaved work could not be backed up, so save it. */
+  function backupWarning() {
+    if (backupWarning.shown) return;
+    backupWarning.shown = true;
+    toast(t('LoomWright could not keep a backup of your unsaved changes. Save your work now.'), { label: t('Save'), run: () => runCommand('save') });
   }
 
   function toast(msg, action) {
@@ -163,12 +180,28 @@
     const o = { mode: 'edit', selWires: sel.wires, activePin: draft ? draft.from.part + '|' + draft.from.pin : null };
     if (trace) { o.hl = trace.wires; o.hlParts = trace.parts; }
     if (test) {
-      o.sim = test.sim.wires; o.simLoads = test.sim.loads;
+      const shown = testShown();
+      o.sim = shown.wires; o.simLoads = shown.loads;
       o.states = new Map();
-      doc.parts.forEach((p) => { const st = L.partStates(doc, p); if (st) { const v = st.follows ? (L.coilOn(test.sim.relays, st.follows) ? 1 : 0) : test.state[st.key] != null ? test.state[st.key] : st.def; o.states.set(p.id, st.states[v]); } });
+      doc.parts.forEach((p) => { const st = L.partStates(doc, p); if (st) { const v = st.follows ? (L.coilOn(shown.relays, st.follows) ? 1 : 0) : test.state[st.key] != null ? test.state[st.key] : st.def; o.states.set(p.id, st.states[v]); } });
+      const fs = test.flowSol, ff = shown === test.sim ? fs : test.blinkFlow;
+      if (ff && test.flow) {
+        o.flow = new Map();
+        ff.wires.forEach((w) => { if (w.sheetId === sheetId && Math.abs(w.current) > 0.002) o.flow.set(w.id, { dir: w.dir, amps: Math.abs(w.current) }); });
+      }
+      if (fs && test.focus) {
+        const path = L.currentPath(fs, test.focus.sheetId, test.focus.partId);
+        if (path) { o.hl = path.wires; o.hlParts = new Set([...path.parts, test.focus.partId]); }
+      }
       if (test.sol) {
         o.badges = new Map();
-        doc.parts.forEach((p) => { const l = test.sol.load(sheetId, p.id); if (l && l.running && l.volts != null) o.badges.set(p.id, { text: `${l.volts.toFixed(1)} V · ${l.amps.toFixed(1)} A`, level: l.status }); });
+        doc.parts.forEach((p) => { const l = test.sol.load(sheetId, p.id); if (l && l.running && l.volts != null && shown.loads.has(p.id)) o.badges.set(p.id, { text: `${l.volts.toFixed(1)} V · ${l.amps.toFixed(1)} A`, level: l.status }); });
+        // a fuse carrying more than 80% of its rating says so on the sheet; in a fuse box, the worst way
+        test.sol.fuses.forEach((f) => {
+          if (f.sheetId !== sheetId || (f.status !== 'over' && f.status !== 'high')) return;
+          const had = o.badges.get(f.part);
+          if (!had || (had.fuse && f.pct > had.fuse)) o.badges.set(f.part, { text: `${f.ref}: ${f.amps.toFixed(1)} A / ${f.rating} A`, level: f.status === 'over' ? 'low' : 'check', fuse: f.pct });
+        });
       }
     }
     return o;
@@ -402,6 +435,14 @@
     if (project.settings.autoColour && L.suggestColours) {
       try { const sg = L.suggestColours(project, sheetId, w, { inventory: userLib.inventory, limit: 1 }).suggestions[0]; if (sg) { w.colour = sg.colour; if (sg.tracer) w.tracer = sg.tracer; else delete w.tracer; } } catch (e) { console.warn(e); }
     }
+    // a new earth wire in a vehicle project takes the standard's earth colour (black for Lucas)
+    else if (ptype() === 'vehicle' && L.COLOUR_CONVENTIONS) {
+      const conv = L.COLOUR_CONVENTIONS[project.settings.standard || 'lr'];
+      if (conv && conv.earth && L.colourById(doc, conv.earth)) {
+        const B = L.buildNet(project, { switches: 'open', relays: 'open', protect: false });
+        if (B.uf.find(`${sheetId}|${w.from.part}|${w.from.pin}`) === B.uf.find(L.EARTH)) { w.colour = conv.earth; delete w.tracer; }
+      }
+    }
     // a pin with a lead colour (the pigtail of a prewired box) gives a new wire its colour
     const lead = [draft.from, end].map((e) => { const p = doc.parts.find((x) => x.id === e.part); const pn = p && L.resolved(doc, p).pins.find((q) => String(q.id) === String(e.pin)); return pn && pn.c && L.colourById(doc, pn.c) ? pn : null; }).find(Boolean);
     if (lead) { w.colour = lead.c; if (lead.tr && L.colourById(doc, lead.tr)) w.tracer = lead.tr; else delete w.tracer; }
@@ -585,8 +626,16 @@
   function startTest() {
     if (test) return;
     draft = null; svg.classList.remove('wiring'); trace = null;
-    test = { state: {}, sim: null, sol: null };
+    test = { state: {}, sim: null, sol: null, flowSol: null, blink: null, phase: false, focus: null, why: null, flow: localStorage.getItem('loomwright.flow') === '1',
+      timers: new Map(), off: new Set(), hold: new Set(), timerSig: '/', left: null, prevCoils: new Set(), flashers: [], hasTimers: false };
+    L.views(project).forEach((v) => v.parts.forEach((p) => {
+      const b = L.behaviour(v, p);
+      if (b.timer) test.hasTimers = true;
+      if (b.kind === 'source' || b.liveFeed) test.supply = true;
+      if (b.flasher && !test.flashers.some((f) => f.key === L.partKey(p))) test.flashers.push({ key: L.partKey(p), def: b.def || 0 });
+    }));
     runTest();
+    test.tick = setInterval(testTick, 400);
     document.body.classList.add('testing');
     sel = { parts: new Set(), wires: new Set() };
     refreshAll(); setHint();
@@ -595,25 +644,164 @@
   }
   function endTest(quiet) {
     if (!test) return;
+    clearInterval(test.tick);
     test = null;
     document.body.classList.remove('testing');
     $$('[data-cmd="test"]').forEach((b) => b.classList.remove('on'));
     if (!quiet) { refreshAll(); setHint(); }
   }
-  function setTestState(key, v) { test.state[key] = v; runTest(); render(); inspector.force = true; inspector(); inspector.force = false; }
+  function setTestState(key, v) { test.state[key] = v; test.why = null; refreshTest(); }
   /* Connections first (what is live), then the solver for volts and amps. A solver problem never stops the test. */
-  function runTest() {
-    test.sim = L.simulate(project, test.state, { relays: test.sim && test.sim.relays });
-    try { test.sol = L.solveCircuit ? L.solveCircuit(project, test.state, { battery: test.battery, relays: test.sim.relays }) : null; } catch (e) { test.sol = null; console.warn('circuit solver', e); }
+  /* Time in the live test. Flashers flash: the steady result (test.sim, test.sol) is worked out with them
+     closed, and test.blink is the same circuit with them open, shown on every other beat. Only flashers that
+     switch something are flashed, so an idle one costs nothing. Timer relays follow their delay
+     (L.timerStep). The sheet is redrawn only when something changes. */
+  function testTick() {
+    if (!test || !test.sim) return;
+    let changed = false;
+    if (test.hasTimers) {
+      const coils = test.sim.coils || new Set(), tm = L.timerStep(project, test.timers, coils, Date.now());
+      const sig = [...tm.off].sort().join() + '/' + [...tm.hold].sort().join();
+      // a timer that has just finished on its own (not because its trigger changed) is announced
+      if (test.left) test.left.forEach((ms, k) => { if (!tm.left.has(k) && coils.has(k) === test.prevCoils.has(k)) toast(`${k.split('|').pop()}: ${t('the timer has finished')}`); });
+      test.left = tm.left; test.prevCoils = new Set(coils);
+      if (sig !== test.timerSig) {
+        test.timerSig = sig; test.off = tm.off; test.hold = tm.hold; test.why = null;
+        runTest(); changed = true;
+        inspector.force = true; inspector(); inspector.force = false;
+      }
+      const el = $('#test-timers');
+      if (el) el.textContent = timerText();
+    }
+    if (test.blink) { test.phase = !test.phase; changed = true; }
+    else if (test.phase) { test.phase = false; changed = true; }
+    if (changed) render();
   }
-  function operate(p) {
+  function timerText() {
+    if (!test.left || !test.left.size) return '';
+    return t('Timers running') + ': ' + [...test.left].map(([k, ms]) => `${k.split('|').pop()} ${ms >= 90000 ? (ms / 60000).toFixed(1) + ' min' : Math.ceil(ms / 1000) + ' s'}`).join(', ');
+  }
+  function runTest() {
+    const st = test.state, hold = { off: test.off, hold: test.hold };
+    test.sim = L.simulate(project, st, { relays: test.sim && test.sim.relays, ...hold });
+    try { test.sol = L.solveCircuit ? L.solveCircuit(project, st, { battery: test.battery, relays: test.sim.relays, ...hold }) : null; } catch (e) { test.sol = null; console.warn('circuit solver', e); }
+    // for current flow and paths, loads without a rating are given a small nominal current so their wires show
+    test.flowSol = null;
+    if ((test.flow || test.focus) && test.sol) {
+      if (!test.sol.loads.some((x) => x.running && x.status === 'no rating')) test.flowSol = test.sol;
+      else try { test.flowSol = L.solveCircuit(project, st, { battery: test.battery, relays: test.sim.relays, ...hold, assumeUnrated: 0.1 }); } catch (e) { test.flowSol = null; }
+    }
+    // the off beat of the flashers that are switched on, kept only if it changes anything
+    test.blink = null;
+    const fl = test.flashers.filter((f) => (st[f.key] != null ? st[f.key] : f.def) === 1);
+    if (fl.length) {
+      const open = { ...st };
+      fl.forEach((f) => { open[f.key] = 0; });
+      const off = L.simulate(project, open, { relays: test.sim.relays, ...hold });
+      if (off.loads.size !== test.sim.loads.size || off.relays.size !== test.sim.relays.size || [...test.sim.loads].some((id) => !off.loads.has(id))) {
+        test.blink = off; test.blinkFlow = null;
+        if (test.flow) try { test.blinkFlow = L.solveCircuit(project, open, { battery: test.battery, relays: off.relays, ...hold, assumeUnrated: 0.1 }); } catch (e) { /* no flow on the off beat */ }
+      }
+    }
+    if (!test.blink) test.phase = false;
+    if (test.focus && !isRunning(test.focus.sheetId, test.focus.partId)) test.focus = null;
+  }
+  /* What is on the sheet right now: the steady result, or the flashers' off beat. */
+  const testShown = () => (test.phase && test.blink ? test.blink : test.sim);
+  /* Is this load running, or this relay's coil powered, in the steady state? */
+  function isRunning(sid, partId) {
+    if (test.sim.loads.has(partId)) return true;
+    const sh = project.sheets.find((x) => x.id === sid), p = sh && sh.parts.find((x) => x.id === partId);
+    return !!p && L.behaviour(L.view(project, sh), p).kind === 'relay' && (test.sim.coils || new Set()).has(L.partKey(p));
+  }
+  const refreshTest = () => { runTest(); render(); inspector.force = true; inspector(); inspector.force = false; };
+  /* Bring the answer to a click (a current path, or what would make a load run) into view in the pane. */
+  const showAnswer = () => { const a = $('#test-answer'); if (a) a.scrollIntoView({ block: 'nearest' }); };
+  /* Click a running load or a pulled-in relay in the live test to show the path its current takes; click it
+     again to clear. A load that is not running is told what would make it run. */
+  function focusLoad(p) {
+    if (!isRunning(sheetId, p.id)) {
+      if (L.behaviour(doc, p).kind === 'relay') toast(t('The coil of that relay is not powered in this state, so it has no current path.'));
+      else whyNot(p);
+      return;
+    }
+    test.why = null;
+    test.focus = test.focus && test.focus.partId === p.id ? null : { sheetId, partId: p.id };
+    refreshTest(); showAnswer();
+  }
+  /* A load that is not running: the fewest switch changes (up to three) that would run it, offered as one
+     button, or the part in its way that the app cannot see through. */
+  function whyNot(p) {
+    const target = L.buildNet(project, { switches: 'open', relays: 'open', protect: false }).inv.find((it) => it.sheet.id === sheetId && it.p.id === p.id);
+    let w = null;
+    if (target) { try { w = L.whyNotRunning(project, target, test.state); } catch (e) { console.warn(e); } }
+    w = w || { found: false, changes: [], blind: [] };
+    test.why = { sheetId, partId: p.id, label: p.label || p.type, found: w.found, changes: w.changes.map((c) => ({ key: c.key, label: c.ref, to: c.to, v: c.value, back: c.back })), blind: w.blind, together: !!w.together };
+    test.focus = null;
+    refreshTest(); showAnswer();
+  }
+  function applyWhy() {
+    const w = test.why;
+    if (!w) return;
+    w.changes.forEach((c) => { test.state[c.key] = c.v; });
+    test.why = null;
+    // a push button is pressed, not held: it springs back after a moment, as it does when chosen from the list
+    const sprung = test.holdIn ? [] : w.changes.filter((c) => c.back != null), tt = test;
+    if (sprung.length) setTimeout(() => {
+      if (test !== tt) return;
+      const back = sprung.filter((c) => test.state[c.key] === c.v);
+      if (!back.length) return;
+      back.forEach((c) => { test.state[c.key] = c.back; });
+      test.why = null; refreshTest();
+    }, 1500);
+    runTest();
+    if (isRunning(w.sheetId, w.partId)) { test.focus = { sheetId: w.sheetId, partId: w.partId }; if (!test.flowSol) runTest(); }
+    render(); inspector.force = true; inspector(); inspector.force = false; showAnswer();
+  }
+  /* Operate a part in the live test, at the point clicked. A fuse box blows the fuse nearest the click, or
+     mends it if that one was blown. A push button, or any position that springs back, stays in only while
+     the mouse button is held (unless "hold" is ticked); where a switch has several resting positions as
+     well, such as a key switch, a click moves between those and holding the button down goes to the sprung one. */
+  function operate(p, at) {
     const st = L.partStates(doc, p);
     if (!st) return false;
     if (st.follows) { toast(t('This contact follows its coil') + ' ' + st.follows.split('|').pop()); return true; }
     const cur = test.state[st.key] != null ? test.state[st.key] : st.def;
+    if (st.ways && at) {
+      let best = 0, bd = Infinity;
+      st.ways.forEach((pin, i) => { const q = L.pinPos(doc, { part: p.id, pin }); const d = q ? Math.hypot(q.x - at.x, q.y - at.y) : Infinity; if (d < bd) { bd = d; best = i + 1; } });
+      if (best) { setTestState(st.key, cur === best ? 0 : best); return true; }
+    }
+    if (st.spring && !test.holdIn) {
+      const sprung = Object.keys(st.spring).map(Number), stay = st.states.map((_, i) => i).filter((i) => st.spring[i] == null);
+      const go = sprung.find((i) => st.spring[i] === cur) != null ? sprung.find((i) => st.spring[i] === cur) : sprung[0];
+      if (test.press) { clearTimeout(test.press.timer); test.press = null; }
+      if (stay.length <= 1) pressIn(st.key, go, st.spring[go], true);
+      else test.pending = { key: st.key, next: stay[(stay.indexOf(cur) + 1) % stay.length], timer: setTimeout(() => { if (test && test.pending) { test.pending = null; pressIn(st.key, go, st.spring[go], true); } }, 350) };
+      return true;
+    }
     setTestState(st.key, (cur + 1) % st.states.length);
     return true;
   }
+  /* A sprung position: in now, and back when the mouse button is let go (never sooner than half a second,
+     so a quick click can be seen), or after a moment when it was chosen from the list. */
+  function pressIn(key, v, back, down) {
+    if (test.press) clearTimeout(test.press.timer);
+    const pr = test.press = { key, back, at: Date.now(), down };
+    setTestState(key, v);
+    if (!down) letGo(pr, 1500);
+  }
+  function letGo(pr, ms) {
+    pr.down = false;
+    pr.timer = setTimeout(() => { if (test && test.press === pr) { test.press = null; setTestState(pr.key, pr.back); } }, ms);
+  }
+  const pointerUp = () => {
+    if (!test) return;
+    if (test.pending) { clearTimeout(test.pending.timer); const pd = test.pending; test.pending = null; setTestState(pd.key, pd.next); }
+    else if (test.press && test.press.down) letGo(test.press, Math.max(0, 500 - (Date.now() - test.press.at)));
+  };
+  window.addEventListener('pointerup', pointerUp);
+  window.addEventListener('pointercancel', pointerUp);
 
   /* ---------------- Pointer input ---------------- */
   svg.addEventListener('pointerdown', (e) => {
@@ -626,7 +814,8 @@
     const pinEl = tg.closest('[data-pin]'), wpEl = tg.closest('[data-wp]'), midEl = tg.closest('[data-mid]'), partEl = tg.closest('[data-part]'), wireEl = tg.closest('[data-wire]'), labEl = tg.closest('[data-wlab]'), xrefEl = tg.closest('[data-xref]');
     if (xrefEl) { followXref(xrefEl.dataset.xref); return; }
     if (test) {
-      if (partEl && operate(partById(partEl.dataset.part))) return;
+      if (partEl && operate(partById(partEl.dataset.part), w)) return;
+      if (partEl) { const p = partById(partEl.dataset.part); const k = p && L.behaviour(doc, p).kind; if (p && (k === 'load' || k === 'relay' || L.behaviour(doc, p).lamp || L.behaviour(doc, p).lineLoad)) { focusLoad(p); return; } }
       startPan(e); return;
     }
     if (e.altKey && (pinEl || wireEl)) {
@@ -1213,6 +1402,26 @@
     });
     return h + '</div>';
   }
+  /* What the live test found for a load that was clicked while not running. */
+  function whyHTML() {
+    const w = test.why;
+    if (!w) return '';
+    const name = `<b>${esc(w.label)}</b>`;
+    if (!w.found && w.blind.length) {
+      // either any one of these would do (or), or all of them are in the way one after another (and)
+      const names = w.blind.map((x) => `<button class="linkbtn" data-goto-part="${x.part}" data-goto-sheet="${x.sheetId}"><b>${esc(x.ref)}</b></button>`).join(` ${esc(t(w.together ? 'and' : 'or'))} `);
+      const one = w.blind.length === 1;
+      const why = w.blind.every((x) => x.custom)
+        ? t(one ? 'passed power. That is a custom component with no switch positions, so LoomWright cannot tell when it does. If it is a switch, give it its positions in the component builder.' : 'passed power. Those are custom components with no switch positions, so LoomWright cannot tell when they do. If they are switches, give them their positions in the component builder.')
+        : w.blind.every((x) => !x.custom)
+          ? t(one ? 'passed power. That is a control module, and LoomWright does not look inside one. If it is really a switch, give it its Switch positions in its properties.' : 'passed power. Those are control modules, and LoomWright does not look inside one. If one is really a switch, give it its Switch positions in its properties.')
+          : t('passed power. LoomWright cannot tell when they do. A custom component that is a switch needs its positions (component builder), and a control module that is really a switch needs its Switch positions (properties).');
+      return `<div class="callout warn">${name} ${esc(t(!w.together ? 'is not running, and no setting of the switches makes it run. It would run if' : one || w.blind.length === 2 ? 'is not running, and no setting of the switches makes it run. It would run if both' : 'is not running, and no setting of the switches makes it run. It would run if all of'))} ${names} ${esc(why)}</div><div class="row-btns"><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
+    }
+    if (!w.found) return `<div class="callout warn">${name} ${esc(t('is not running, and no setting of up to three switches makes it run. Check that it has a feed and an earth.'))}</div><div class="row-btns"><button class="btn" data-act="test-why-fault">${esc(t('Fault finding'))}</button><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
+    if (!w.changes.length) return `<div class="callout note">${name} ${esc(t('is not running although its switches are set for it. A timer relay in its circuit is holding it off.'))}</div><div class="row-btns"><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
+    return `<div class="callout note">${name} ${esc(t('is not running. It would run with:'))}<ul style="margin:4px 0 0;padding-left:18px">${w.changes.map((c) => `<li>${esc(c.label)}: <b>${esc(c.to)}</b>${c.back != null ? ` <span class="muted">(${esc(t('springs back'))})</span>` : ''}</li>`).join('')}</ul></div><div class="row-btns"><button class="btn primary" data-act="test-why-apply">${esc(t(w.changes.length === 1 ? 'Make this change' : 'Make these changes'))}</button><button class="btn" data-act="test-why-clear">${esc(t('Dismiss'))}</button></div>`;
+  }
   function testPanel() {
     const sim = test.sim, items = [];
     const seen = new Set();
@@ -1223,22 +1432,36 @@
     }));
     const lab = (id) => { for (const s of project.sheets) { const p = s.parts.find((x) => x.id === id); if (p) return p.label || p.type; } return id; };
     let h = `<div><span class="kicker">${esc(t('Live circuit test'))}</span><h2>${esc(t('Operate the circuit'))}</h2><p class="sub">${esc(t('Supplies are live. Change switches and fuses here or by clicking them on the sheet. Relays and contactors pull in when their coil is powered.'))}</p></div>`;
+    if (!test.supply) h += `<div class="callout warn">${esc(t('This project has no supply, so nothing can be live. Add a battery, a power supply or another source and wire the circuit to it.'))}</div>`;
     if (sim.shorts.length) h += `<div class="callout warn">${esc(t('Short circuit'))}: ${esc(sim.shorts.join(', '))} ${esc(t('is connected straight to earth in this state.'))}</div>`;
-    h += sec('Controls', items.length ? items.map((x) => `<label class="fld"><span title="${esc((L.partDef(x.v, x.p.type) || {}).name || '')}">${esc(x.p.label || x.p.type)}</span><select data-test="${esc(x.st.key)}">${x.st.states.map((s, i) => `<option value="${i}"${i === x.cur ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>`).join('') : `<p class="muted" style="margin:0">${esc(t('No switches, fuses or relays to operate.'))}</p>`);
-    const loads = [...sim.loads].map(lab), relays = [...sim.relays].map((k) => k.split('|').pop());
-    h += sec('Working now', `<div class="kv"><span>${esc(t('Loads on'))}</span><b>${loads.length}</b><span>${esc(t('Relays pulled in'))}</span><b>${relays.length}</b><span>${esc(t('Live wires'))}</span><b>${sim.wires.size}</b></div>${loads.length ? `<div class="mono" style="font-size:11.5px">${esc([...new Set(loads)].join(', '))}</div>` : ''}`);
+    // the answer to the last click comes first: on a big project the list of controls is long
+    const answer = test.focus ? `<p style="margin:0">${esc(t('Showing the current path of'))} <b>${esc(lab(test.focus.partId))}</b>: ${esc(t('its feed, its earth and the switches and relays that make it run.'))}</p><div class="row-btns"><button class="btn" data-act="test-unfocus">${esc(t('Clear path'))}</button></div>` : whyHTML();
+    if (answer) h += `<div class="sec" id="test-answer">${answer}</div>`;
+    // the controls of this sheet first; on a big project the rest fold away
+    const here = new Set(); doc.parts.forEach((p) => { const st = L.partStates(doc, p); if (st) here.add(st.key); });
+    const row = (x) => `<label class="fld"><span title="${esc((L.partDef(x.v, x.p.type) || {}).name || '')}">${esc(x.p.label || x.p.type)}</span><select data-test="${esc(x.st.key)}"${x.st.spring ? ` data-spring="${esc(JSON.stringify(x.st.spring))}"` : ''}>${x.st.states.map((s, i) => `<option value="${i}"${i === x.cur ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select></label>`;
+    const mine = items.filter((x) => here.has(x.st.key)), rest = items.filter((x) => !here.has(x.st.key)), fold = items.length > 12 && mine.length && rest.length;
+    h += sec('Controls', items.length ? (fold ? mine.map(row).join('') + `<details data-testmore${test.more ? ' open' : ''}><summary>${esc(t('Other sheets'))} (${rest.length})</summary>${rest.map(row).join('')}</details>` : items.map(row).join('')) + (items.some((x) => x.st.spring) ? `<label class="fld check"><input type="checkbox" data-testhold${test.holdIn ? ' checked' : ''}><span>${esc(t('Hold push buttons and sprung positions in (no spring back)'))}</span></label>` : '') : `<p class="muted" style="margin:0">${esc(t('No switches, fuses or relays to operate.'))}</p>`);
+    const relays = [...sim.relays].map((k) => k.split('|').pop()), loads = [], named = new Set();
+    // what is running, by name: each one a link that shows its current path
+    project.sheets.forEach((s) => s.parts.forEach((p) => { const n = p.label || p.type; if (sim.loads.has(p.id) && !named.has(n)) { named.add(n); loads.push({ id: p.id, sheetId: s.id, name: n }); } }));
+    h += sec('Working now', `<div class="kv"><span>${esc(t('Loads on'))}</span><b>${loads.length}</b><span>${esc(t('Relays pulled in'))}</span><b>${relays.length}</b><span>${esc(t('Live wires'))}</span><b>${sim.wires.size}</b></div>${loads.length ? `<div class="mono" style="font-size:11.5px">${loads.map((x) => `<button class="linkbtn" data-goto-part="${x.id}" data-goto-sheet="${x.sheetId}" data-focus-part="${x.id}">${esc(x.name)}</button>`).join(', ')}</div>` : ''}${test.blink ? `<p class="muted" style="margin:4px 0 0;font-size:11.5px">${esc(t('A flasher is working: the figures here are for the on beat.'))}</p>` : ''}${test.hasTimers ? `<div id="test-timers" class="mono" style="font-size:11.5px;margin-top:4px">${esc(timerText())}</div>` : ''}`);
+    h += sec('Current', `<label class="fld check"><input type="checkbox" data-testflow${test.flow ? ' checked' : ''}><span>${esc(t('Show current flow (moving dashes, faster for more amps)'))}</span></label>
+      <p class="muted" style="margin:0;font-size:11.5px">${esc(t('Click a running load on the sheet, or its name in this pane, to light up the path its current takes. Click one that is not running to see what would make it run.'))}</p>`);
     h += `<div class="row-btns"><button class="btn" data-act="test-reset">${esc(t('Reset all'))}</button><button class="btn primary" data-act="test-off">${esc(t('Stop test'))}</button></div>`;
     const sol = test.sol;
     if (sol) {
       const on = sol.loads.filter((x) => x.running);
       const cls = (st) => (st === 'low' ? 'bad' : st === 'check' ? 'warnc' : '');
-      h += sec('Voltage at each load', on.length ? `<table class="mini"><tr><th>${esc(t('Load'))}</th><th>V</th><th>A</th><th>${esc(t('Drop'))}</th></tr>${on.map((x) => `<tr class="${cls(x.status)}"><td><button class="linkbtn" data-goto-part="${x.part}" data-goto-sheet="${x.sheetId}">${esc(x.ref)}</button></td><td>${x.volts == null ? '–' : x.volts.toFixed(2)}</td><td>${x.amps == null ? '–' : x.amps.toFixed(1)}</td><td>${x.dropPct == null ? esc(t('no rating')) : x.dropPct.toFixed(1) + '%'}</td></tr>`).join('')}</table>` : `<p class="muted" style="margin:0">${esc(t('Nothing is running.'))}</p>`);
+      const dc = on.length || sol.sources.length;
+      if (!dc && sim.loads.size) h += `<p class="muted" style="margin:0;font-size:11.5px">${esc(t('Volts and amps are worked out for battery and other DC circuits. Mains parts are shown as on or off only.'))}</p>`;
+      if (dc) h += sec('Voltage at each load', on.length ? `<table class="mini"><tr><th>${esc(t('Load'))}</th><th>V</th><th>A</th><th>${esc(t('Drop'))}</th></tr>${on.map((x) => `<tr class="${cls(x.status)}"><td><button class="linkbtn" data-goto-part="${x.part}" data-goto-sheet="${x.sheetId}" data-focus-part="${x.part}">${esc(x.ref)}</button></td><td>${x.volts == null ? '–' : x.volts.toFixed(2)}</td><td>${x.amps == null ? '–' : x.amps.toFixed(1)}</td><td>${x.dropPct == null ? esc(t('no rating')) : x.dropPct.toFixed(1) + '%'}</td></tr>`).join('')}</table>` : `<p class="muted" style="margin:0">${esc(t('Nothing is running.'))}</p>`);
       if (sol.fuses.length) h += sec('Fuses carrying current', `<table class="mini"><tr><th>${esc(t('Fuse'))}</th><th>A</th><th>${esc(t('Rating'))}</th><th>%</th></tr>${sol.fuses.map((f) => `<tr class="${f.status === 'over' ? 'bad' : f.status === 'high' ? 'warnc' : ''}"><td>${esc(f.ref)}</td><td>${f.amps.toFixed(1)}</td><td>${f.rating || '?'}</td><td>${f.pct == null ? '' : f.pct}</td></tr>`).join('')}</table>`);
-      h += sec('Supplies', `<table class="mini"><tr><th></th><th>V</th><th>A</th><th></th></tr>${sol.sources.map((x) => `<tr><td>${esc(x.ref)}</td><td>${x.volts.toFixed(2)}</td><td>${x.amps.toFixed(1)}</td><td class="muted">${esc(t(x.state))}</td></tr>`).join('')}</table>
+      if (dc) h += sec('Supplies', `<table class="mini"><tr><th></th><th>V</th><th>A</th><th></th></tr>${sol.sources.map((x) => `<tr><td>${esc(x.ref)}</td><td>${x.volts.toFixed(2)}</td><td>${x.amps.toFixed(1)}</td><td class="muted">${esc(t(x.state))}</td></tr>`).join('')}</table>
         <label class="fld"><span>${esc(t('Battery at rest, V'))}</span><input type="number" step="0.1" min="0" data-testbat value="${esc(test.battery || '')}" placeholder="${(12.6 * (sol.system / 12)).toFixed(1)}"></label>`);
       if (sol.notes.length) h += `<div class="callout">${sol.notes.map((n) => esc(n)).join('<br>')}</div>`;
     }
-    h += `<p class="muted" style="margin:0;font-size:11.5px">${esc(t('Volts and amps are worked out from wire sizes, lengths and load ratings: a guide to what a meter should read, not a measurement. Pick a load and use Fault finding for a step-by-step test.'))}</p>`;
+    if (!sol || sol.sources.length || sol.loads.some((x) => x.running)) h += `<p class="muted" style="margin:0;font-size:11.5px">${esc(t('Volts and amps are worked out from wire sizes, lengths and load ratings: a guide to what a meter should read, not a measurement. Pick a load and use Fault finding for a step-by-step test.'))}</p>`;
     h += `<div class="row-btns"><button class="btn" data-cmd="fault">${esc(t('Fault finding…'))}</button></div>`;
     return h;
   }
@@ -1251,11 +1474,26 @@
     if (p.type !== 'note' && p.type !== 'frame') props += fld('Reference', 'label', p.label);
     (d.props || []).forEach((pr) => {
       const v = r.props[pr.k];
-      if (pr.type === 'textarea') props += `<label class="fld"><span>${esc(t(pr.l))}</span><textarea id="f-prop-${pr.k}" data-field="prop:${pr.k}">${esc(v)}</textarea></label>`;
+      if (pr.type === 'textarea') { props += `<label class="fld"><span>${esc(t(pr.l))}</span><textarea id="f-prop-${pr.k}" data-field="prop:${pr.k}">${esc(v)}</textarea></label>`;
+        // switch positions typed on a control module: say so when they cannot work
+        if (p.type === 'module' && pr.k === 'positions' && String(v || '').trim()) {
+          const pos = L.parsePositions(v, r.pins), ids = new Set(r.pins.map((x) => String(x.id)));
+          const bad = [...new Set(pos.flatMap((x) => x.joins.flat()).filter((id) => !ids.has(String(id))))];
+          if (bad.length) props += `<div class="callout warn">${esc(t('No pin with this id:'))} ${esc(bad.join(', '))}</div>`;
+          else if (pos.length === 1) props += `<div class="callout warn">${esc(t('A switch needs at least two positions.'))}</div>`;
+        }
+      }
       else if (pr.type === 'int') props += fld(pr.l, 'prop:' + pr.k, v, 'number', `min="${pr.min}" max="${pr.max}" step="1"`);
+      else if (p.type === 'resistor' && pr.k === 'value') {
+        props += fld(pr.l, 'prop:' + pr.k, v);
+        // the live test and the volts and amps need a figure: say what is used when the value cannot be read
+        if (!(L.parseOhms(v) > 0)) props += `<p class="muted" style="margin:0;font-size:11.5px">${esc(t('The live test takes this as 1 kΩ. Write a value such as 470R, 4k7 or 1M for the real figure.'))}</p>`;
+      }
       else if (pr.type === 'select') props += selFld(pr.l, 'prop:' + pr.k, v, pr.options);
       else props += fld(pr.l, 'prop:' + pr.k, v);
     });
+    // a load with no rating field of its own (a horn, a headlamp, a custom part) takes its current here
+    if (L.behaviour(doc, p).kind === 'load' && !(d.props || []).some((x) => x.k === 'watts' || x.k === 'amps')) props += fld('Current draw (A)', 'data:current', p.current, 'number', 'min="0" step="0.1"');
     h += sec('Properties', props);
     if (!d.custom && (d.note || d.src)) h += sourceNote(d.note, d.src);
     if (p.type === 'conn') {
@@ -1384,8 +1622,14 @@
   insp.addEventListener('focusin', (e) => { if (e.target.matches('[data-field]')) snapBefore = snapshot(); });
   insp.addEventListener('input', (e) => { if (e.target.matches('[data-field]') && e.target.type !== 'checkbox' && e.target.tagName !== 'SELECT') applyField(e.target, true); });
   insp.addEventListener('change', (e) => {
-    if (e.target.dataset.test != null) { setTestState(e.target.dataset.test, +e.target.value); return; }
-    if (e.target.dataset.testbat != null) { test.battery = parseFloat(e.target.value) || null; runTest(); render(); inspector.force = true; inspector(); inspector.force = false; return; }
+    if (e.target.dataset.test != null) {
+      const sp = e.target.dataset.spring ? JSON.parse(e.target.dataset.spring) : null, v = +e.target.value;
+      if (sp && sp[v] != null && !test.holdIn) pressIn(e.target.dataset.test, v, sp[v], false); else setTestState(e.target.dataset.test, v);
+      return;
+    }
+    if (e.target.dataset.testhold != null) { test.holdIn = e.target.checked; return; }
+    if (e.target.dataset.testflow != null) { test.flow = e.target.checked; try { localStorage.setItem('loomwright.flow', test.flow ? '1' : '0'); } catch (err) { /* storage unavailable */ } runTest(); render(); return; }
+    if (e.target.dataset.testbat != null) { test.battery = parseFloat(e.target.value) || null; refreshTest(); return; }
     if (!e.target.matches('[data-field]')) return;
     if (snapBefore == null) snapBefore = snapshot();
     applyField(e.target, false);
@@ -1398,6 +1642,8 @@
     if (e.target.tagName === 'SELECT' || e.target.type === 'checkbox' || /^prop:|^all:|^harness$|^circuit$|^gauge$|^data:/.test(f)) { inspector.force = true; inspector(); inspector.force = false; }
   });
   insp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input')) e.target.blur(); });
+  // the live test's "Other sheets" list stays open or shut while the pane is redrawn
+  insp.addEventListener('toggle', (e) => { if (test && e.target.dataset && e.target.dataset.testmore != null) test.more = e.target.open; }, true);
   function addHarness(name) { name = String(name || '').trim(); if (name && !project.harnesses.includes(name)) project.harnesses.push(name); }
   function applyField(el, live) {
     const f = el.dataset.field, v = el.type === 'checkbox' ? el.checked : el.value;
@@ -1448,6 +1694,11 @@
   }
   insp.addEventListener('click', (e) => {
     const gp = e.target.closest('[data-goto-part]');
+    if (gp && test && gp.dataset.focusPart) {
+      if (gp.dataset.gotoSheet !== sheetId) goSheet(gp.dataset.gotoSheet);
+      test.focus = { sheetId: gp.dataset.gotoSheet, partId: gp.dataset.focusPart }; test.why = null;
+      refreshTest(); showAnswer(); return;
+    }
     if (gp) { goSheet(gp.dataset.gotoSheet); select([gp.dataset.gotoPart]); centreOnSelection(); return; }
     const g = e.target.closest('[data-goto]');
     if (g) { if (g.dataset.gotoSheet2 && g.dataset.gotoSheet2 !== sheetId) goSheet(g.dataset.gotoSheet2, true); select([], [g.dataset.goto]); centreOnSelection(); return; }
@@ -1480,7 +1731,11 @@
     else if (act === 'trace-off') clearTrace();
     else if (act === 'fault-part') faultModal(only('part').id);
     else if (act === 'test-off') endTest();
-    else if (act === 'test-reset') { test.state = {}; test.sim = null; setTestState('__', 0); delete test.state.__; }
+    else if (act === 'test-unfocus') { test.focus = null; refreshTest(); }
+    else if (act === 'test-why-apply') applyWhy();
+    else if (act === 'test-why-clear') { test.why = null; inspector.force = true; inspector(); inspector.force = false; }
+    else if (act === 'test-why-fault') { const id = test.why.partId; if (test.why.sheetId !== sheetId) goSheet(test.why.sheetId); faultModal(id); }
+    else if (act === 'test-reset') { if (test.press) clearTimeout(test.press.timer); if (test.pending) clearTimeout(test.pending.timer); test.press = test.pending = null; test.state = {}; test.sim = null; test.timers.clear(); test.off = new Set(); test.hold = new Set(); test.timerSig = '/'; test.left = null; test.focus = null; test.why = null; refreshTest(); }
   });
 
   /* ---------------- Lists and reports ---------------- */
@@ -1695,6 +1950,7 @@
     buildLibrary(); refreshAll(); typeUI(); setHint(); updateTitle(); checkDisclaimer();
     if (!o.keepView) requestAnimationFrame(fit);
     if (file.path && PF.canWatch) { const fl = file; PF.mtime(fl.path).then((m) => { fl.mtime = m; }).catch(() => {}); }
+    if (!o.restored) noteRecent(file);
   }
   async function openFile() {
     try {
@@ -1706,6 +1962,37 @@
       markClean(); autosave();
       toast(`${t('Opened')} ${r.name}`);
     } catch (e) { showMessage(t('Could not open that file'), `<p>${esc(e.message || e)}</p><p class="muted">${esc(t('LoomWright opens .loom and .json files saved by LoomWright or the Claude add-on. To bring in other formats, use File, Import.'))}</p>`); }
+  }
+  /* Recently opened and saved files (desktop app, where files have a path), newest first. */
+  const RECENT = 'loomwright.recent';
+  function recentFiles() { try { const a = JSON.parse(localStorage.getItem(RECENT) || '[]'); return Array.isArray(a) ? a.filter((x) => x && x.path) : []; } catch (e) { return []; } }
+  function noteRecent(f, drop) {
+    if (!f || !f.path) return;
+    const list = recentFiles().filter((x) => x.path !== f.path);
+    if (!drop) list.unshift({ path: f.path, name: f.name || f.path.split(/[\\/]/).pop(), at: Date.now() });
+    try { localStorage.setItem(RECENT, JSON.stringify(list.slice(0, 12))); } catch (e) { /* storage unavailable */ }
+  }
+  function recentModal() {
+    const list = recentFiles();
+    if (!list.length) { showMessage(t('Open recent'), `<p>${esc(t(PF.kind === 'desktop' ? 'No recent files yet. Files you open or save are listed here.' : 'Recent files are listed in the desktop app, where files are opened from a folder.'))}</p>`); return; }
+    showModal(t('Open recent'), `<div class="recent-list">${list.map((x, i) => `<button type="button" data-recent="${i}"><b>${esc(x.name)}</b><span class="muted">${esc(x.path)}</span></button>`).join('')}</div>
+      <div class="row-btns"><button class="btn" id="recent-clear">${esc(t('Clear list'))}</button><button class="btn" data-close>${esc(t('Cancel'))}</button></div>`);
+    $('#recent-clear').onclick = () => { try { localStorage.removeItem(RECENT); } catch (e) { /* storage unavailable */ } closeModal(); };
+    $$('[data-recent]').forEach((b) => { b.onclick = async () => {
+      const x = list[+b.dataset.recent];
+      closeModal();
+      const at = tabs.findIndex((tb, i) => (i === active ? file.path : tb.file.path) === x.path);
+      if (at >= 0) { if (at !== active) activate(at); return; }
+      try {
+        const text = await PF.readFile(x.path);
+        loadDoc(JSON.parse(text), { path: x.path, name: x.name }, null, !pristine());
+        markClean(); autosave();
+        toast(`${t('Opened')} ${x.name}`);
+      } catch (e) {
+        noteRecent(x, true);
+        showMessage(t('Could not open that file'), `<p>${esc(x.path)}</p><p class="muted">${esc(t('It may have been moved, renamed or deleted. It has been taken off the list.'))}</p>`);
+      }
+    }; });
   }
   /* A file handed to us from outside: double-clicked, passed on the command line, or dropped on the window. */
   function openIncoming(o, say) {
@@ -1735,7 +2022,7 @@
     try {
       const r = await PF.saveDiagram(serialise(), path, slug(project.title) + '.loom');
       if (!r) return;
-      if (r.path) { file.path = r.path; file.name = r.name; if (PF.canWatch) file.mtime = await PF.mtime(r.path); }
+      if (r.path) { file.path = r.path; file.name = r.name; noteRecent(file); if (PF.canWatch) file.mtime = await PF.mtime(r.path); }
       else file.name = r.name;
       markClean(); autosave();
       savePoint('Saved');
@@ -1894,6 +2181,16 @@
     }).join('');
     return `<style>${css}</style>${html}`;
   }
+  /* Run a long job (build pack, PDF) behind a "Working…" cover. The cover is drawn before the
+     job starts, so the window shows what is happening instead of looking frozen. */
+  async function busy(msg, fn) {
+    const el = document.createElement('div');
+    el.className = 'busy-cover'; el.setAttribute('role', 'status');
+    el.innerHTML = `<div>${esc(msg)}</div>`;
+    document.body.appendChild(el);
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30)));
+    try { return await fn(); } finally { el.remove(); }
+  }
   function printHTML(html) {
     if (!PF.canPrint) { toast(t('Printing is not available in this preview. Use Save as web page, then print that.')); return; }
     $('#print-area').innerHTML = html;
@@ -1919,8 +2216,9 @@
       labelSize = $('#pk-lsize').value;
       return { sections, bw: $('#pk-bw').checked, labels: sections.includes('labels'), labelSize: labelDims(labelSize), vehicleSVG: V && V.vehicleSVG ? V.vehicleSVG(project) : '', formboardSVG: V && V.formboardSVG ? (h) => V.formboardSVG(project, h) : null };
     };
-    $('#pk-print').onclick = () => { const html = L.buildPackHTML(project, opts()); closeModal(); printHTML(`<style>${L.PACK_CSS}@page{size:A4;margin:12mm}</style>${html}`); };
-    $('#pk-html').onclick = async () => { const html = L.buildPackHTML(project, opts()); closeModal(); await PF.exportFile(projSlug() + '-build-pack.html', packDocument(html, project.title + ' build pack'), 'text/html'); };
+    const make = () => { const o = opts(); closeModal(); return busy(t('Making the build pack…'), () => L.buildPackHTML(project, o)); };
+    $('#pk-print').onclick = async () => { const html = await make(); printHTML(`<style>${L.PACK_CSS}@page{size:A4;margin:12mm}</style>${html}`); };
+    $('#pk-html').onclick = async () => { const html = await make(); await PF.exportFile(projSlug() + '-build-pack.html', packDocument(html, project.title + ' build pack'), 'text/html'); };
   }
   /* A real PDF: vector sheets, then tables, with bookmarks and links that jump to parts. */
   function pdfModal() {
@@ -1936,10 +2234,10 @@
       <div class="row-btns"><button class="btn primary" id="pdf-go">${esc(t('Save PDF'))}</button><button class="btn" data-close>${esc(t('Cancel'))}</button></div>`);
     $('#pdf-go').onclick = async () => {
       const tables = $$('[data-pdft]').filter((x) => x.checked).map((x) => x.dataset.pdft);
-      const sheets = $('#pdf-sheets').value === 'this' ? [doc.sheet.id] : null;
+      const sheets = $('#pdf-sheets').value === 'this' ? [doc.sheet.id] : null, bw = $('#pdf-bw') ? $('#pdf-bw').checked : project.settings.bw;
       closeModal();
       try {
-        const bytes = await L.projectPDFAsync(project, { tables, sheets, bw: $('#pdf-bw') ? $('#pdf-bw').checked : project.settings.bw, date: new Date().toISOString().slice(0, 10) });
+        const bytes = await busy(t('Making the PDF…'), () => L.projectPDFAsync(project, { tables, sheets, bw, date: new Date().toISOString().slice(0, 10) }));
         await PF.exportFile(projSlug() + '.pdf', bytes, 'application/pdf');
       } catch (e) { showMessage(t('Export PDF'), `<p>${esc(e.message)}</p>`); }
     };
@@ -2250,6 +2548,49 @@
   }
 
   /* Renumber wires and part references in drawing order: sheet by sheet, top to bottom, left to right. */
+  /* Ratings for every load in one place. Loads with no rating come first: without one a load shows no volts
+     or amps in the live test and adds nothing to its fuse. Typical LED figures can be filled in to check. */
+  const LED_TYPICAL = [[/number|licen|plate/i, 1], [/dash|warning|tell|panel|gauge|illum|cluster/i, 0.5], [/indicator|flasher|turn|hazard/i, 3], [/stop|brake/i, 4], [/tail/i, 2], [/side|running|marker|position|parking/i, 2],
+    [/fog/i, 4], [/revers/i, 5], [/interior|courtesy|dome|\bmap\b|cabin|\bboot\b|load ?space/i, 3], [/\b(main|high)\b/i, 45], [/\b(dip|dipped|low)\b/i, 30], [/head/i, 40], [/work|spot|flood/i, 18]];
+  function ratingsModal() {
+    const rows = [], seen = new Set();
+    L.views(project).forEach((v) => v.parts.forEach((p) => {
+      const b = L.behaviour(v, p), k = L.partKey(p), d = L.partDef(v, p.type) || {};
+      if (b.kind !== 'load' || seen.has(k) || p.type === 'led' || L.realPart(p.id) !== p.id) return;
+      seen.add(k);
+      const pr = L.resolved(v, p).props || {}, field = (d.props || []).some((x) => x.k === 'watts') ? 'watts' : (d.props || []).some((x) => x.k === 'amps') ? 'amps' : 'current';
+      const now = field === 'current' ? (p.current ? p.current + 'A' : '') : String(pr[field] || '');
+      const lamp = d.cat === 'Lighting' || /lamp|light|indicator|beam/i.test(p.label || '');
+      const hint = lamp && field !== 'amps' ? (LED_TYPICAL.find(([re]) => re.test(p.label || '')) || [])[1] : null;
+      rows.push({ p, v, k, d, field, now, hint, rated: L.partCurrent(v, p) > 0 });
+    }));
+    if (!rows.length) { showMessage(t('Load ratings'), `<p>${esc(t('There are no loads in this project yet.'))}</p>`); return; }
+    rows.sort((a, b) => a.rated - b.rated || String(a.p.label).localeCompare(String(b.p.label), undefined, { numeric: true }));
+    const missing = rows.filter((r) => !r.rated).length, volts = parseFloat(project.settings.volts) || 12;
+    showModal(t('Load ratings'), `<p class="muted">${esc(t('What each load draws, as watts (5W) or amps (0.4A). A load with no rating shows no volts or amps in the live test and adds nothing to its fuse or to the wire sizes.'))} ${missing ? `<b>${missing}</b> ${esc(t('of'))} ${rows.length} ${esc(t('have none.'))}` : esc(t('Every load has one.'))}</p>
+      <div style="max-height:52vh;overflow:auto"><table class="mini"><tr><th>${esc(t('Load'))}</th><th>${esc(t('Part'))}</th><th>${esc(t('Rating'))}</th></tr>${rows.map((r, i) => `<tr><td>${esc(r.p.label || r.p.type)}</td><td class="muted">${esc(t(r.d.name || r.p.type))}</td><td><input data-rate="${i}" value="${esc(r.now)}" placeholder="${r.hint ? esc(t('typical LED') + ' ' + r.hint + 'W') : ''}" style="width:130px"></td></tr>`).join('')}</table></div>
+      <p class="muted" style="font-size:11.5px">${esc(t('Typical LED figures are on the high side, for lamps named as indicators, side, tail, stop, fog, reverse, number plate, interior, dash and headlamps. Check them against the lamp itself before relying on a fuse or wire size.'))}</p>
+      <div class="row-btns"><button class="btn primary" id="rate-go">${esc(t('Apply'))}</button><button class="btn" id="rate-led"${rows.some((r) => r.hint && !r.rated) ? '' : ' disabled'}>${esc(t('Fill in typical LED figures'))}</button><button class="btn" data-close>${esc(t('Cancel'))}</button></div>`);
+    $('#rate-led').onclick = () => rows.forEach((r, i) => { const el = $(`[data-rate="${i}"]`); if (r.hint && !el.value.trim()) el.value = r.hint + 'W'; });
+    $('#rate-go').onclick = () => {
+      const changes = rows.map((r, i) => ({ r, val: $(`[data-rate="${i}"]`).value.trim() })).filter((c) => c.val !== c.r.now);
+      closeModal();
+      if (!changes.length) return;
+      pushHistory();
+      changes.forEach(({ r, val }) => {
+        // "5W", "1.2kW", "0.4A", "400mA", or a bare number in the field's own unit
+        const watts = /w/i.test(val) || (r.field === 'watts' && !/a/i.test(val)), n = parseFloat(val) * (/\d\s*kW/i.test(val) ? 1000 : /\d\s*m[AW]/.test(val) ? 0.001 : 1), amps = !(n > 0) ? 0 : watts ? n / volts : n;
+        // the same part drawn on several sheets takes the rating on each copy
+        project.sheets.forEach((sh) => sh.parts.forEach((q) => {
+          if (L.partKey(q) !== r.k) return;
+          if (r.field === 'current') { if (amps > 0) q.current = String(+amps.toFixed(3)); else delete q.current; }
+          else { q.props = q.props || {}; q.props[r.field] = !(n > 0) ? '' : r.field === 'watts' ? (watts ? (/w/i.test(val) ? val : n + 'W') : +(n * volts).toFixed(1) + 'W') : (watts ? +amps.toFixed(3) + 'A' : /a/i.test(val) ? val : n + 'A'); }
+        }));
+      });
+      commit();
+      toast(`${changes.length} ${t(changes.length === 1 ? 'rating set' : 'ratings set')}`);
+    };
+  }
   function renumberModal() {
     showModal(t('Renumber'), `<p class="muted">${esc(t('Numbers wires and part references in drawing order: sheet by sheet, then top to bottom and left to right. A part drawn on several sheets keeps one reference. Connector mating references follow.'))}</p>
       <div class="sec"><label class="fld check"><input type="checkbox" id="rn-w" checked><span><b>${esc(t('Wires'))}</b></span></label>
@@ -2471,6 +2812,7 @@
   const COMMANDS = {
     new: { label: 'New project', run: newProject },
     open: { label: 'Open…', key: 'Ctrl+O', run: openFile },
+    'open-recent': { label: 'Open recent…', run: recentModal },
     sample: { label: 'Open example project', run: openSample },
     'close-tab': { label: 'Close project', run: () => closeTab(active) },
     save: { label: 'Save', key: 'Ctrl+S', run: save },
@@ -2560,6 +2902,7 @@
       else { showTab('nets'); toast(t('Pick a circuit in the list, or Alt+click a wire or pin.')); }
     }, on: () => !!trace },
     test: { label: 'Live circuit test', run: () => (test ? endTest() : startTest()), on: () => !!test },
+    ratings: { label: 'Load ratings…', run: ratingsModal },
     fault: { label: 'Fault finding…', run: () => faultModal(only('part') ? only('part').id : null) },
     tidy: { label: 'Tidy wires', key: 'Shift+T', run: tidyCmd },
     stock: { label: 'My stock…', run: stockModal },
@@ -2595,12 +2938,12 @@
     about: { label: 'About LoomWright', run: aboutModal },
   };
   const MENUS = [
-    ['File', ['new', 'open', 'sample', 'close-tab', '-', 'save', 'saveas', '-', 'print', 'print-pack', 'print-labels', '-', 'import-csv', 'import-wireviz', 'import-kicad', 'import-lengths', '-', 'export-pdf', 'export-svg', 'export-png', 'export-dxf', 'export-wireviz', 'export-share']],
+    ['File', ['new', 'open', 'open-recent', 'sample', 'close-tab', '-', 'save', 'saveas', '-', 'print', 'print-pack', 'print-labels', '-', 'import-csv', 'import-wireviz', 'import-kicad', 'import-lengths', '-', 'export-pdf', 'export-svg', 'export-png', 'export-dxf', 'export-wireviz', 'export-share']],
     ['Edit', ['undo', 'redo', '-', 'cut', 'copy', 'paste', 'dup', 'delete', '-', 'select-all', 'find', 'replace', 'renumber', '-', 'block-save']],
     ['View', ['pane-parts', 'pane-project', 'pane-history', 'pane-props', 'tables', '-', 'zoom-in', 'zoom-out', 'fit', '-', 'junctions', 'xrefs', 'bw', '-', 'theme', 'workdark', 'language']],
     ['Arrange', ['rotate', 'flip', '-', 'align-left', 'align-centre', 'align-right', 'align-top', 'align-middle', 'align-bottom', '-', 'dist-h', 'dist-v', '-', 'tidy']],
     ['Sheet', ['sheet-new', 'sheet-dup', 'sheet-rename', 'sheet-del', '-', 'sheet-left', 'sheet-right', '-', 'sheet-prev', 'sheet-next']],
-    ['Tools', ['trace', 'test', 'fault', '-', 'formboard', 'locations', '-', 'builder', 'colours', 'cables', '-', 'stock', 'build-share', 'build-import', '-', 'lib-import', 'lib-export', '-', 'number-potential', 'check']],
+    ['Tools', ['trace', 'test', 'fault', 'ratings', '-', 'formboard', 'locations', '-', 'builder', 'colours', 'cables', '-', 'stock', 'build-share', 'build-import', '-', 'lib-import', 'lib-export', '-', 'number-potential', 'check']],
     ['Reports', ['wires', 'bom', 'cable', 'usage', 'fuses', 'connectors', 'cutlist', 'build', 'shop', 'nets', 'schedule', 'motors', 'terminals', 'plcio', 'power', '-', 'print-pack', 'print-labels', '-', 'export-wires', 'export-bom', 'export-cable', 'export-cut', 'export-connectors', 'export-fuses', 'export-voltages', 'export-shop', 'export-labels', 'export-usage', 'export-schedule', 'export-motors', 'export-terminals', 'export-plcio', 'export-power']],
     ['Revision', ['rev-issue', 'rev-compare', 'pane-history', '-', 'savepoint']],
     ['Help', ['manual', 'claude', 'help', '-', 'disclaimer', 'about']],
@@ -2693,6 +3036,7 @@
     get doc() { return doc; },
     get project() { return project; },
     get sheetId() { return sheetId; },
+    get liveTest() { return test; },
     async saveComponent(def) {
       def.custom = true; def.cat = 'My components';
       const i = userLib.parts.findIndex((p) => p.id === def.id);
@@ -2766,10 +3110,12 @@
     userLib.blocks = userLib.blocks || [];
     let restored = null, ok = false;
     try { restored = JSON.parse(localStorage.getItem(AUTOSAVE) || 'null'); } catch (e) { restored = null; }
+    // the desktop backup file wins when it is newer, or when the web view's storage was too full to hold every tab
+    try { const f = JSON.parse((await PF.loadBackup()) || 'null'); if (f && Array.isArray(f.tabs) && f.tabs.length && (!restored || (f.at || 0) > (restored.at || 0) || (restored.partial && (f.at || 0) >= (restored.at || 0)))) restored = f; } catch (e) { /* no usable backup */ }
     if (restored && Array.isArray(restored.tabs) && restored.tabs.length) {
       try {
         restored.tabs.forEach((tb, i) => {
-          loadDoc(tb.doc, tb.file, tb.sheetId, i > 0);
+          loadDoc(tb.doc, tb.file, tb.sheetId, i > 0, { restored: true });
           dirty = !!tb.dirty; updateTitle();
         });
         const want = Math.min(Math.max(0, restored.active | 0), tabs.length - 1);
